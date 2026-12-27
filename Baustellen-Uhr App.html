@@ -1,0 +1,3482 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="theme-color" content="#0b1220">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>Baustellen-Uhr — Animierte Android-Uhr & Live-Hintergrund</title>
+
+    <!-- Tailwind CSS CDN für moderne, responsive UI-Overlays (Canvas läuft auch komplett offline!) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <!-- Schriften: Inter für UI und Chakra Petch für Bau-Schilder/Anzeigen -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        /* Grundlegende Styles für Vollbild-App- & Live-Hintergrund-Gefühl auf Samsung Android */
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background-color: #0b1220;
+            color: #f8fafc;
+            touch-action: manipulation;
+        }
+
+        /* Offline-Fallback falls Tailwind CDN im Android-WebView ohne Internet geladen wird */
+        .hidden {
+            display: none !important;
+        }
+
+        /* Im echten Live-Hintergrund-Modus (?wallpaper=1) sämtliche UI-Elemente hart ausblenden */
+        body.wallpaper-active #topHud,
+        body.wallpaper-active #bottomHud,
+        body.wallpaper-active #zenHint,
+        body.wallpaper-active #settingsModal,
+        body.wallpaper-active #toast,
+        body.wallpaper-active #wallpaperMockOverlay {
+            display: none !important;
+        }
+
+        .font-industrial {
+            font-family: 'Chakra Petch', 'Inter', monospace;
+        }
+
+        /* Haupt-Canvas füllt exakt den verfügbaren Viewport aus */
+        #clockCanvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            cursor: pointer;
+        }
+
+        /* Sanftes Ein- und Ausblenden der Bedienleisten im Zen-/Nachtmodus */
+        .hud-fade {
+            transition: opacity 0.35s ease, transform 0.35s ease;
+        }
+        .hud-hidden,
+        .hud-hidden * {
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+        .hud-top.hud-hidden {
+            transform: translateY(-16px);
+        }
+        .hud-bottom.hud-hidden {
+            transform: translateY(16px);
+        }
+
+        /* Glasmorphismus-Buttons mit haptischem Baustellen-Touch */
+        .ctrl-btn {
+            transition: transform 0.12s ease, background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+        }
+        .ctrl-btn:active {
+            transform: scale(0.93);
+        }
+
+        /* Warnstreifen-Akzent für Modals und Schilder */
+        .hazard-stripe {
+            background-image: repeating-linear-gradient(
+                -45deg,
+                #facc15,
+                #facc15 10px,
+                #18181b 10px,
+                #18181b 20px
+            );
+        }
+
+        /* Sanfte Toast-Animation */
+        @keyframes toastIn {
+            from { opacity: 0; transform: translate(-50%, 16px) scale(0.96); }
+            to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+        }
+        .toast-anim {
+            animation: toastIn 0.25s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        /* Sanftes Ausblenden des kurzen Tipps im Nur-Uhr-Modus */
+        .zen-hint-fade {
+            transition: opacity 0.45s ease;
+        }
+
+        /* Transluzente Mock-App-Icons für die Live-Hintergrund-Vorschau */
+        .mock-icon {
+            width: 44px;
+            height: 44px;
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.14);
+            border: 1px solid rgba(255, 255, 255, 0.22);
+            backdrop-filter: blur(8px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+        }
+        .mock-label {
+            font-size: 10px;
+            color: rgba(255, 255, 255, 0.9);
+            text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+            margin-top: 3px;
+        }
+    </style>
+</head>
+<body class="relative overflow-hidden">
+
+    <!-- Haupt-Zeichenfläche der Baustelle & Digitaluhr -->
+    <canvas id="clockCanvas" aria-label="Animierte Baustellen-Digitaluhr"></canvas>
+
+    <!-- Obere Status- & Baustellentafel (blendet sich im Zen-/Wallpaper-Modus aus) -->
+    <header id="topHud" class="hud-fade hud-top fixed top-0 left-0 right-0 z-20 flex items-center justify-between gap-2 px-3 pt-3 sm:px-5 sm:pt-4 pointer-events-none">
+        <!-- Linke Info-Tafel: Logo, Datum & ggf. Demo-Status -->
+        <div class="pointer-events-auto flex items-center gap-2.5 bg-slate-900/75 backdrop-blur-md border border-white/10 rounded-2xl px-3 py-2 shadow-lg">
+            <div class="w-8 h-8 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shadow-inner shrink-0">
+                <!-- Inline-SVG Bauhelm-Icon -->
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M12 3a8 8 0 0 0-8 8v3h16v-3a8 8 0 0 0-8-8Zm-1 2.1h2V11h-2V5.1ZM3 15a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1v-1a1 1 0 0 0-1-1H3Z"/>
+                </svg>
+            </div>
+            <div class="leading-tight">
+                <div class="flex items-center gap-2">
+                    <span class="font-industrial font-bold text-xs sm:text-sm tracking-wide text-amber-300 uppercase">Baustellen-Uhr</span>
+                    <span id="demoBadge" class="hidden text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-orange-500 text-white animate-pulse">Demo</span>
+                </div>
+                <div id="dateDisplay" class="text-[11px] sm:text-xs text-slate-300 font-medium whitespace-nowrap">Lädt Datum…</div>
+            </div>
+        </div>
+
+        <!-- Rechte Schnell-Buttons -->
+        <div class="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+            <!-- Live-Zurück-Button (nur im Demo-Modus sichtbar) -->
+            <button id="liveResetBtn" type="button" class="hidden ctrl-btn flex items-center gap-1.5 bg-emerald-500/90 hover:bg-emerald-400 text-slate-950 font-semibold text-xs px-3 py-2.5 rounded-2xl shadow-lg border border-emerald-300/40" title="Zurück zur echten Uhrzeit">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                <span class="hidden sm:inline">Echtzeit</span>
+            </button>
+
+            <!-- Theme-Wechsler: Nacht / Tag / AMOLED -->
+            <button id="themeBtn" type="button" class="ctrl-btn bg-slate-900/75 hover:bg-slate-800/90 backdrop-blur-md border border-white/10 text-amber-300 p-2.5 sm:px-3 sm:py-2.5 rounded-2xl shadow-lg flex items-center gap-1.5" title="Ansicht wechseln (Nacht / Tag / AMOLED)">
+                <span id="themeIcon" class="flex items-center justify-center"></span>
+                <span id="themeLabel" class="hidden md:inline text-xs font-medium text-slate-200">Nacht</span>
+            </button>
+
+            <!-- Sound An/Aus (synthetisierte Baustellen-Geräusche) -->
+            <button id="soundBtn" type="button" class="ctrl-btn bg-slate-900/75 hover:bg-slate-800/90 backdrop-blur-md border border-white/10 text-slate-300 p-2.5 rounded-2xl shadow-lg" title="Baustellen-Ton an/aus">
+                <span id="soundIcon" class="flex items-center justify-center"></span>
+            </button>
+
+            <!-- Wachmodus / Screen Wake Lock für Samsung-Nachttischbetrieb -->
+            <button id="wakeBtn" type="button" class="ctrl-btn bg-slate-900/75 hover:bg-slate-800/90 backdrop-blur-md border border-white/10 text-slate-300 p-2.5 rounded-2xl shadow-lg" title="Display dauerhaft anlassen (Wake Lock)">
+                <svg id="wakeIcon" class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+
+            <!-- Einstellungen & Android-Installationshilfe -->
+            <button id="settingsBtn" type="button" class="ctrl-btn bg-slate-900/75 hover:bg-slate-800/90 backdrop-blur-md border border-white/10 text-slate-200 p-2.5 rounded-2xl shadow-lg" title="Einstellungen & Live-Hintergrund">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- Untere Aktions-Leiste -->
+    <footer id="bottomHud" class="hud-fade hud-bottom fixed bottom-0 left-0 right-0 z-20 flex flex-col items-center gap-2 px-3 pb-3 sm:pb-4 pointer-events-none">
+        <!-- Sekunden-Fortschritts-Tafel & aktive Fahrzeug-Schicht -->
+        <div class="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+            <div id="secondsPill" class="flex items-center gap-2.5 bg-slate-900/75 backdrop-blur-md border border-white/10 rounded-full px-3.5 py-1.5 shadow-lg">
+                <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+                <span id="secondsText" class="font-industrial text-xs sm:text-sm font-bold text-amber-300 tracking-wider w-10 text-center">:00</span>
+                <div class="w-24 sm:w-40 h-2 bg-slate-800 rounded-full overflow-hidden border border-white/10">
+                    <div id="secondsBar" class="h-full bg-gradient-to-r from-amber-500 via-yellow-400 to-orange-400 rounded-full transition-all duration-300 ease-linear" style="width: 0%;"></div>
+                </div>
+                <span class="text-[10px] sm:text-[11px] text-slate-300 font-medium hidden sm:inline">nächster Umbau</span>
+            </div>
+
+            <!-- Aktive Fahrzeug-Schicht (antippbar zum Wechseln) -->
+            <button id="shiftPillBtn" type="button" class="ctrl-btn flex items-center gap-1.5 bg-slate-900/75 hover:bg-slate-800/90 backdrop-blur-md border border-white/10 rounded-full px-3 py-1.5 shadow-lg text-xs font-semibold text-amber-300" title="Fahrzeug-Schicht wechseln">
+                <span id="shiftIcon" class="flex items-center justify-center"></span>
+                <span id="shiftLabel">Mix-Team</span>
+            </button>
+        </div>
+
+        <!-- Haupt-Button-Reihe -->
+        <div class="pointer-events-auto flex flex-wrap items-center justify-center gap-2 bg-slate-900/80 backdrop-blur-md border border-white/10 rounded-3xl p-1.5 shadow-2xl">
+            <button id="demoStepBtn" type="button" class="ctrl-btn flex items-center gap-1.5 bg-gradient-to-b from-amber-300 to-amber-500 hover:from-amber-200 hover:to-amber-400 text-slate-950 font-bold text-xs sm:text-sm px-3.5 sm:px-4 py-2.5 rounded-2xl shadow-md">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M5 4l10 8-10 8V4Zm12 0h2v16h-2V4Z"/></svg>
+                <span>+1 Min testen</span>
+            </button>
+
+            <button id="speedBtn" type="button" class="ctrl-btn flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold text-xs sm:text-sm px-3 py-2.5 rounded-2xl border border-white/10" title="Bautempo umschalten">
+                <svg class="w-4 h-4 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m13 2-2 10h7l-7 10 2-10H6l7-10Z"/></svg>
+                <span id="speedLabel">Normal</span>
+            </button>
+
+            <button id="fullscreenBtn" type="button" class="ctrl-btn flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold text-xs sm:text-sm px-3 py-2.5 rounded-2xl border border-white/10" title="Vollbildmodus">
+                <svg id="fsIcon" class="w-4 h-4 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+                <span id="fsLabel" class="hidden sm:inline">Vollbild</span>
+            </button>
+
+            <button id="zenBtn" type="button" class="ctrl-btn flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold text-xs sm:text-sm px-3 py-2.5 rounded-2xl border border-white/10" title="Alles ausblenden — erst durch Antippen erscheint das Menü wieder">
+                <svg class="w-4 h-4 text-slate-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>
+                <span class="hidden sm:inline">Nur Uhr</span>
+            </button>
+        </div>
+    </footer>
+
+    <!-- Live-Hintergrund-Vorschau Overlay (nur im Vorschaumodus sichtbar — simuliert Samsung One UI Home-Screen) -->
+    <div id="wallpaperMockOverlay" class="hidden fixed inset-0 z-30 pointer-events-none flex flex-col justify-between">
+        <!-- Simulierte Samsung-Statusleiste + kompakte Vorschau-Steuerung -->
+        <div class="flex flex-col items-center gap-2 pt-2 px-4">
+            <div class="w-full max-w-md flex items-center justify-between text-[11px] font-semibold text-white/90 drop-shadow">
+                <span id="mockStatusTime">23:23</span>
+                <div class="w-3 h-3 rounded-full bg-black/80 border border-white/15"></div>
+                <span class="flex items-center gap-1.5">
+                    <span>5G</span>
+                    <span>88%</span>
+                </span>
+            </div>
+
+            <!-- Steuer-Leiste für die Live-Hintergrund-Vorschau -->
+            <div class="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 bg-slate-950/85 backdrop-blur-md border border-amber-400/35 rounded-2xl px-2.5 py-1.5 shadow-2xl">
+                <span class="text-[11px] font-semibold text-amber-300 px-1">Hintergrund-Vorschau</span>
+                <div class="flex items-center gap-1 bg-slate-800/80 rounded-xl p-0.5">
+                    <button type="button" data-wp-pos="center" class="wp-pos-btn text-[11px] px-2 py-1 rounded-lg font-medium text-slate-300">Mitte</button>
+                    <button type="button" data-wp-pos="high" class="wp-pos-btn text-[11px] px-2 py-1 rounded-lg font-medium text-slate-300">Höher</button>
+                    <button type="button" data-wp-pos="top" class="wp-pos-btn text-[11px] px-2 py-1 rounded-lg font-medium text-slate-300">Oben</button>
+                </div>
+                <button id="wpMockIconsBtn" type="button" class="ctrl-btn text-[11px] px-2 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10">Icons</button>
+                <button id="wpExitBtn" type="button" class="ctrl-btn text-[11px] px-2.5 py-1 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold">Fertig</button>
+            </div>
+        </div>
+
+        <!-- Simulierte Samsung-App-Icons & Dock unten -->
+        <div id="mockIconsGrid" class="w-full max-w-md mx-auto px-5 pb-4 space-y-3">
+            <div class="grid grid-cols-4 gap-3 justify-items-center">
+                <div class="flex flex-col items-center"><div class="mock-icon">📷</div><span class="mock-label">Kamera</span></div>
+                <div class="flex flex-col items-center"><div class="mock-icon">🖼️</div><span class="mock-label">Galerie</span></div>
+                <div class="flex flex-col items-center"><div class="mock-icon">🗺️</div><span class="mock-label">Maps</span></div>
+                <div class="flex flex-col items-center"><div class="mock-icon">⚙️</div><span class="mock-label">Einstell.</span></div>
+            </div>
+            <!-- Samsung Dock -->
+            <div class="bg-white/10 backdrop-blur-md border border-white/15 rounded-3xl px-4 py-2.5 flex items-center justify-around">
+                <div class="mock-icon">📞</div>
+                <div class="mock-icon">💬</div>
+                <div class="mock-icon">🌐</div>
+                <div class="mock-icon">🎵</div>
+            </div>
+            <!-- Gestenleiste -->
+            <div class="w-28 h-1 bg-white/60 rounded-full mx-auto"></div>
+        </div>
+    </div>
+
+    <!-- Kurzer Tipp, der nach 2 Sek. komplett verschwindet, damit wirklich nur die Uhr sichtbar bleibt -->
+    <div id="zenHint" class="hidden zen-hint-fade opacity-0 fixed bottom-4 left-1/2 -translate-x-1/2 z-10 pointer-events-none bg-slate-950/70 backdrop-blur-sm text-slate-200 text-xs px-3.5 py-1.5 rounded-full border border-white/10 whitespace-nowrap">
+        Tippe irgendwo für das Menü
+    </div>
+
+    <!-- Modal: Einstellungen, Live-Hintergrund & Samsung Android App-Anleitung -->
+    <div id="settingsModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
+        <div class="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-slate-900 border border-slate-700/80 rounded-3xl shadow-2xl overflow-hidden">
+            <div class="hazard-stripe h-2.5 w-full"></div>
+            <div class="p-5 sm:p-6 space-y-5">
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <h2 class="font-industrial text-xl font-bold text-amber-300">Einstellungen & Live-Hintergrund</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">Passe deine Baustellen-Uhr als App & Wallpaper an.</p>
+                    </div>
+                    <button id="closeModalBtn" type="button" class="ctrl-btn p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300" aria-label="Schließen">
+                        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                </div>
+
+                <!-- Live-Hintergrund-Sektion -->
+                <div class="bg-amber-400/10 border border-amber-400/30 rounded-2xl p-4 space-y-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 text-amber-300 font-semibold text-sm">
+                            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 15l5-5 4 4 3-3 6 6"/></svg>
+                            <span>Live-Hintergrund (Android)</span>
+                        </div>
+                        <span class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300">Optimiert</span>
+                    </div>
+
+                    <div class="space-y-1.5">
+                        <div class="text-xs text-slate-300 font-medium">Position auf der Startseite (Platz für App-Icons)</div>
+                        <div class="grid grid-cols-3 gap-1.5 bg-slate-900/70 p-1 rounded-xl border border-white/10">
+                            <button type="button" data-wp-pos="center" class="wp-pos-btn text-xs py-2 rounded-lg font-semibold text-slate-300">Mitte</button>
+                            <button type="button" data-wp-pos="high" class="wp-pos-btn text-xs py-2 rounded-lg font-semibold text-slate-300">Höher</button>
+                            <button type="button" data-wp-pos="top" class="wp-pos-btn text-xs py-2 rounded-lg font-semibold text-slate-300">Oben</button>
+                        </div>
+                    </div>
+
+                    <label class="flex items-center justify-between gap-3 bg-slate-900/60 border border-white/5 rounded-xl p-3 cursor-pointer">
+                        <div>
+                            <div class="text-xs font-semibold text-white">Energiesparmodus (30 FPS)</div>
+                            <div class="text-[11px] text-slate-400">Schont den Akku bei Nutzung als Live-Hintergrund</div>
+                        </div>
+                        <input id="optBatterySaver" type="checkbox" class="w-4 h-4 accent-amber-400 rounded">
+                    </label>
+
+                    <button id="wallpaperPreviewBtn" type="button" class="ctrl-btn w-full flex items-center justify-center gap-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs sm:text-sm py-2.5 rounded-xl shadow-md">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M12 18h.01"/></svg>
+                        <span>Startseiten-Vorschau mit App-Icons testen</span>
+                    </button>
+                </div>
+
+                <!-- Allgemeine Schalter-Optionen -->
+                <div class="space-y-2.5">
+                    <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-white/5 rounded-2xl p-3.5 cursor-pointer">
+                        <div>
+                            <div class="text-sm font-semibold text-white">24-Stunden-Format</div>
+                            <div class="text-xs text-slate-400">Ausgeschaltet für 12h-Anzeige (AM/PM)</div>
+                        </div>
+                        <input id="opt24h" type="checkbox" class="w-5 h-5 accent-amber-400 rounded">
+                    </label>
+
+                    <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-white/5 rounded-2xl p-3.5 cursor-pointer">
+                        <div>
+                            <div class="text-sm font-semibold text-white">Pünktlicher Vorbau</div>
+                            <div class="text-xs text-slate-400">Startet den Umbau kurz vor :00, damit die Zahl pünktlich fertig ist</div>
+                        </div>
+                        <input id="optLeadBuild" type="checkbox" class="w-5 h-5 accent-amber-400 rounded">
+                    </label>
+
+                    <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-white/5 rounded-2xl p-3.5 cursor-pointer">
+                        <div>
+                            <div class="text-sm font-semibold text-white">Sekunden-Fortschritt zeigen</div>
+                            <div class="text-xs text-slate-400">Zeigt den Ladebalken bis zum nächsten Minutenwechsel</div>
+                        </div>
+                        <input id="optShowSeconds" type="checkbox" class="w-5 h-5 accent-amber-400 rounded">
+                    </label>
+
+                    <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-white/5 rounded-2xl p-3.5 cursor-pointer">
+                        <div>
+                            <div class="text-sm font-semibold text-white">Fahrzeug-Wechsel (Stapler & Schubkarre)</div>
+                            <div class="text-xs text-slate-400">Wechselt jede Minute zwischen Gabelstapler, Schubkarren & Mix-Team</div>
+                        </div>
+                        <input id="optAutoRotateShift" type="checkbox" class="w-5 h-5 accent-amber-400 rounded">
+                    </label>
+
+                    <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-white/5 rounded-2xl p-3.5 cursor-pointer">
+                        <div>
+                            <div class="text-sm font-semibold text-white">Menüs automatisch ausblenden</div>
+                            <div class="text-xs text-slate-400">Blendet nach 6 Sekunden alles aus — erst Tippen holt das Menü zurück</div>
+                        </div>
+                        <input id="optAutoHideHud" type="checkbox" class="w-5 h-5 accent-amber-400 rounded">
+                    </label>
+
+                    <button id="rebuildNowBtn" type="button" class="ctrl-btn w-full flex items-center justify-center gap-2 bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 font-semibold text-sm py-3 rounded-2xl">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>
+                        <span>Kompletten Neuaufbau abspielen</span>
+                    </button>
+                </div>
+
+                <!-- Samsung Android Anleitung -->
+                <div class="bg-slate-800/60 border border-sky-500/25 rounded-2xl p-4 space-y-2.5">
+                    <div class="flex items-center gap-2 text-sky-300 font-semibold text-sm">
+                        <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></svg>
+                        <span>App & Live-Wallpaper auf Samsung Android</span>
+                    </div>
+                    <ol class="text-xs text-slate-300 space-y-1.5 list-decimal list-inside leading-relaxed">
+                        <li><strong class="text-white">Als Live-Wallpaper-APK:</strong> Nutze die begleitende Vorlage <strong class="text-amber-300">apk_live_wallpaper_vorlage.md</strong> — GitHub baut dir die fertige <code class="text-sky-300">app-debug.apk</code> kostenlos!</li>
+                        <li><strong class="text-white">Schnell als Web-App:</strong> Öffne diese Datei in <strong class="text-white">Samsung Internet</strong> oder <strong class="text-white">Chrome</strong> → <strong class="text-white">„Zum Startbildschirm hinzufügen“</strong> für echtes Vollbild.</li>
+                        <li><strong class="text-white">Tipp für AMOLED:</strong> Wähle <strong class="text-amber-300">AMOLED</strong> + <strong class="text-amber-300">30 FPS Energiesparmodus</strong> für minimalen Akkuverbrauch.</li>
+                    </ol>
+                </div>
+
+                <div class="text-[11px] text-slate-500 text-center">
+                    Tipp: Tippe auf Gabelstapler, Schubkarren oder Bauarbeiter für Extras & Funkenflug!
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Container für Toast-Benachrichtigungen (ersetzt alert()) -->
+    <div id="toast" class="hidden fixed top-20 left-1/2 -translate-x-1/2 z-50 pointer-events-none bg-slate-900/95 text-white border border-amber-400/40 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium shadow-2xl toast-anim"></div>
+
+    <script>
+        /* =========================================================================
+         * 1. PWA-Manifest dynamisch injizieren (für "Zum Startbildschirm hinzufügen")
+         * ========================================================================= */
+        (function setupDynamicManifest() {
+            try {
+                const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><rect width="192" height="192" rx="40" fill="#0b1220"/><rect x="18" y="138" width="156" height="24" rx="8" fill="#facc15"/><path d="M96 36a52 52 0 0 0-52 52v22h104V88a52 52 0 0 0-52-52Z" fill="#facc15"/><rect x="86" y="42" width="20" height="46" rx="8" fill="#fef08a"/><rect x="34" y="108" width="124" height="18" rx="9" fill="#f59e0b"/></svg>`;
+                const iconUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(iconSvg);
+                const manifest = {
+                    name: 'Baustellen-Uhr',
+                    short_name: 'Bau-Uhr',
+                    display: 'fullscreen',
+                    orientation: 'any',
+                    background_color: '#000000',
+                    theme_color: '#0b1220',
+                    icons: [{ src: iconUrl, sizes: '192x192', type: 'image/svg+xml' }]
+                };
+                const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+                const link = document.createElement('link');
+                link.rel = 'manifest';
+                link.href = URL.createObjectURL(blob);
+                document.head.appendChild(link);
+            } catch (err) {
+                // Manifest ist optional — Fehler still ignorieren
+            }
+        })();
+
+        /* =========================================================================
+         * 2. Konstanten, 7-Segment-Definition & Farbpaletten
+         * ========================================================================= */
+        const SEGMENT_MAP = {
+            '0': [1, 1, 1, 0, 1, 1, 1],
+            '1': [0, 0, 1, 0, 0, 1, 0],
+            '2': [1, 0, 1, 1, 1, 0, 1],
+            '3': [1, 0, 1, 1, 0, 1, 1],
+            '4': [0, 1, 1, 1, 0, 1, 0],
+            '5': [1, 1, 0, 1, 0, 1, 1],
+            '6': [1, 1, 0, 1, 1, 1, 1],
+            '7': [1, 0, 1, 0, 0, 1, 0],
+            '8': [1, 1, 1, 1, 1, 1, 1],
+            '9': [1, 1, 1, 1, 0, 1, 1],
+            ' ': [0, 0, 0, 0, 0, 0, 0]
+        };
+
+        const THEMES = {
+            nacht: {
+                name: 'Nacht',
+                skyTop: '#080e1a',
+                skyBottom: '#16253f',
+                cityColor: '#0e192d',
+                cityLight: '#fef08a',
+                groundTop: '#1f2937',
+                groundBody: '#111827',
+                scaffold: '#475569',
+                scaffoldDark: '#1e293b',
+                slotBg: 'rgba(148, 163, 184, 0.08)',
+                slotBorder: 'rgba(148, 163, 184, 0.2)',
+                beamFill: '#facc15',
+                beamHighlight: '#fef08a',
+                beamShade: '#ca8a04',
+                beamGlow: 'rgba(250, 204, 21, 0.35)',
+                beamEdge: '#422006',
+                craneMain: '#f59e0b',
+                craneDark: '#78350f',
+                rail: '#64748b',
+                floodlight: true,
+                headlamps: true,
+                stars: true,
+                clouds: false,
+                metaColor: '#0b1220'
+            },
+            tag: {
+                name: 'Tag',
+                skyTop: '#0284c7',
+                skyBottom: '#bae6fd',
+                cityColor: '#64748b',
+                cityLight: '#e2e8f0',
+                groundTop: '#64748b',
+                groundBody: '#334155',
+                scaffold: '#475569',
+                scaffoldDark: '#334155',
+                slotBg: 'rgba(15, 23, 42, 0.08)',
+                slotBorder: 'rgba(15, 23, 42, 0.22)',
+                beamFill: '#facc15',
+                beamHighlight: '#fef9c3',
+                beamShade: '#d97706',
+                beamGlow: 'rgba(245, 158, 11, 0.18)',
+                beamEdge: '#713f12',
+                craneMain: '#eab308',
+                craneDark: '#713f12',
+                rail: '#475569',
+                floodlight: false,
+                headlamps: false,
+                stars: false,
+                clouds: true,
+                metaColor: '#0284c7'
+            },
+            amoled: {
+                name: 'AMOLED',
+                skyTop: '#000000',
+                skyBottom: '#000000',
+                cityColor: '#050505',
+                cityLight: '#332900',
+                groundTop: '#121212',
+                groundBody: '#050505',
+                scaffold: '#262626',
+                scaffoldDark: '#141414',
+                slotBg: 'rgba(255, 255, 255, 0.025)',
+                slotBorder: 'rgba(255, 255, 255, 0.07)',
+                beamFill: '#f59e0b',
+                beamHighlight: '#fde68a',
+                beamShade: '#b45309',
+                beamGlow: 'rgba(245, 158, 11, 0.26)',
+                beamEdge: '#2e1600',
+                craneMain: '#b45309',
+                craneDark: '#451a03',
+                rail: '#303030',
+                floodlight: false,
+                headlamps: true,
+                stars: false,
+                clouds: false,
+                metaColor: '#000000'
+            }
+        };
+
+        const WORKER_OUTFITS = [
+            { helmet: '#facc15', vest: '#f97316', shirt: '#1e3a8a', pants: '#334155', skin: '#f1c27d', role: 'Bauer' },
+            { helmet: '#f97316', vest: '#a3e635', shirt: '#0f172a', pants: '#1e293b', skin: '#e0ac69', role: 'Schweißer' },
+            { helmet: '#f8fafc', vest: '#facc15', shirt: '#0369a1', pants: '#334155', skin: '#f1c27d', role: 'Polier' },
+            { helmet: '#38bdf8', vest: '#f97316', shirt: '#312e81', pants: '#1f2937', skin: '#c68642', role: 'Monteur' },
+            { helmet: '#facc15', vest: '#84cc16', shirt: '#475569', pants: '#0f172a', skin: '#ffdbac', role: 'Helfer' },
+            { helmet: '#ef4444', vest: '#facc15', shirt: '#1e293b', pants: '#334155', skin: '#d49a6a', role: 'Kran-Ass' }
+        ];
+
+        const THEME_ORDER = ['nacht', 'tag', 'amoled'];
+        const SHIFT_ORDER = ['mix', 'stapler', 'schubkarre'];
+        const WALLPAPER_OFFSETS = ['center', 'high', 'top'];
+        const SHIFT_INFO = {
+            mix: { label: 'Mix-Team', color: 'text-amber-300', desc: 'Kran, Gabelstapler & Schubkarren gemeinsam!' },
+            stapler: { label: 'Gabelstapler', color: 'text-orange-300', desc: 'Gabelstapler übernimmt den unteren Umbau!' },
+            schubkarre: { label: 'Schubkarre', color: 'text-lime-300', desc: 'Bauarbeiter fahren Träger mit Schubkarren!' }
+        };
+
+        /* =========================================================================
+         * 3. Web-Audio Sound-Engine (synthetisch, keine externen Sound-URLs!)
+         * ========================================================================= */
+        const SoundFX = {
+            ctx: null,
+            enabled: false,
+
+            init() {
+                if (state.wallpaperMode) return;
+                try {
+                    if (!this.ctx) {
+                        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                        if (AudioCtx) this.ctx = new AudioCtx();
+                    }
+                    if (this.ctx && this.ctx.state === 'suspended') {
+                        this.ctx.resume().catch(() => {});
+                    }
+                } catch (e) {}
+            },
+
+            toggle() {
+                if (state.wallpaperMode) return false;
+                this.enabled = !this.enabled;
+                if (this.enabled) {
+                    this.init();
+                    this.playWhistle(0.08);
+                }
+                return this.enabled;
+            },
+
+            playWhistle(vol = 0.06) {
+                if (!this.enabled || !this.ctx || state.wallpaperMode) return;
+                try {
+                    const t = this.ctx.currentTime;
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(1120, t);
+                    osc.frequency.exponentialRampToValueAtTime(1280, t + 0.09);
+                    osc.frequency.exponentialRampToValueAtTime(1080, t + 0.18);
+                    gain.gain.setValueAtTime(0.001, t);
+                    gain.gain.linearRampToValueAtTime(vol, t + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start(t);
+                    osc.stop(t + 0.24);
+                } catch (e) {}
+            },
+
+            playBeep() {
+                if (!this.enabled || !this.ctx || state.wallpaperMode) return;
+                try {
+                    const t = this.ctx.currentTime;
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'square';
+                    osc.frequency.setValueAtTime(1040, t);
+                    gain.gain.setValueAtTime(0.001, t);
+                    gain.gain.linearRampToValueAtTime(0.022, t + 0.01);
+                    gain.gain.setValueAtTime(0.022, t + 0.11);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start(t);
+                    osc.stop(t + 0.15);
+                } catch (e) {}
+            },
+
+            playSqueak() {
+                if (!this.enabled || !this.ctx || state.wallpaperMode) return;
+                try {
+                    const t = this.ctx.currentTime;
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(1650 + Math.random() * 250, t);
+                    osc.frequency.exponentialRampToValueAtTime(1320, t + 0.09);
+                    gain.gain.setValueAtTime(0.014, t);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start(t);
+                    osc.stop(t + 0.11);
+                } catch (e) {}
+            },
+
+            playClink() {
+                if (!this.enabled || !this.ctx || state.wallpaperMode) return;
+                try {
+                    const t = this.ctx.currentTime;
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(1450 + Math.random() * 400, t);
+                    osc.frequency.exponentialRampToValueAtTime(620, t + 0.055);
+                    gain.gain.setValueAtTime(0.025, t);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start(t);
+                    osc.stop(t + 0.07);
+                } catch (e) {}
+            },
+
+            playWeld() {
+                if (!this.enabled || !this.ctx || state.wallpaperMode) return;
+                try {
+                    const t = this.ctx.currentTime;
+                    const dur = 0.09;
+                    const bufferSize = Math.floor(this.ctx.sampleRate * dur);
+                    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+                    const data = buffer.getChannelData(0);
+                    for (let i = 0; i < bufferSize; i++) {
+                        data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+                    }
+                    const src = this.ctx.createBufferSource();
+                    src.buffer = buffer;
+                    const filter = this.ctx.createBiquadFilter();
+                    filter.type = 'bandpass';
+                    filter.frequency.value = 3200 + Math.random() * 1400;
+                    const gain = this.ctx.createGain();
+                    gain.gain.setValueAtTime(0.028, t);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+                    src.connect(filter);
+                    filter.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    src.start(t);
+                } catch (e) {}
+            },
+
+            playThud() {
+                if (!this.enabled || !this.ctx || state.wallpaperMode) return;
+                try {
+                    const t = this.ctx.currentTime;
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(145, t);
+                    osc.frequency.exponentialRampToValueAtTime(48, t + 0.11);
+                    gain.gain.setValueAtTime(0.06, t);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start(t);
+                    osc.stop(t + 0.13);
+                } catch (e) {}
+            },
+
+            playDone() {
+                if (!this.enabled || !this.ctx || state.wallpaperMode) return;
+                try {
+                    const t = this.ctx.currentTime;
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(660, t);
+                    osc.frequency.setValueAtTime(880, t + 0.07);
+                    gain.gain.setValueAtTime(0.04, t);
+                    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start(t);
+                    osc.stop(t + 0.25);
+                } catch (e) {}
+            }
+        };
+
+        /* =========================================================================
+         * 4. Persistente Benutzer-Einstellungen, Wallpaper-Status & URL-Parameter
+         * ========================================================================= */
+        const state = {
+            theme: 'nacht',
+            speed: 'normal', // 'normal' | 'fast'
+            use24h: true,
+            leadBuild: false,
+            showSeconds: true,
+            autoRotateShift: true,
+            autoHideHud: false,
+            wallpaperMode: false,      // true bei ?wallpaper=1 (echtes Android Live-Wallpaper)
+            wallpaperPreview: false,   // true in der Browser-Vorschau mit App-Icons
+            wallpaperOffset: 'high',   // 'center' | 'high' | 'top'
+            batterySaver: false,       // true begrenzt auf ~30 FPS
+            showMockIcons: true,
+            parallaxX: 0,
+            targetParallaxX: 0,
+            paused: false,
+            shiftIndex: 0,
+            currentShift: 'mix', // 'mix' | 'stapler' | 'schubkarre'
+            zenMode: false,
+            zenEnteredAt: 0,
+            zenHintTimer: null,
+            autoHideTimer: null,
+            demoOffsetMinutes: 0,
+            isDemo: false,
+            lastTargetKey: null,
+            lastAmPm: '',
+            lastDateStr: '',
+            lastSecShown: -1,
+            lastMockTimeStr: '',
+            wakeLock: null,
+            wakeWanted: false,
+            beaconPulse: 0,
+            globalTime: 0,
+            hadActiveJobs: false,
+            toastTimer: null
+        };
+
+        function loadPrefs() {
+            try {
+                const raw = localStorage.getItem('baustellen_uhr_prefs');
+                if (!raw) return;
+                const p = JSON.parse(raw);
+                if (THEME_ORDER.includes(p.theme)) state.theme = p.theme;
+                if (p.speed === 'fast' || p.speed === 'normal') state.speed = p.speed;
+                if (typeof p.use24h === 'boolean') state.use24h = p.use24h;
+                if (typeof p.leadBuild === 'boolean') state.leadBuild = p.leadBuild;
+                if (typeof p.showSeconds === 'boolean') state.showSeconds = p.showSeconds;
+                if (typeof p.autoRotateShift === 'boolean') state.autoRotateShift = p.autoRotateShift;
+                if (typeof p.autoHideHud === 'boolean') state.autoHideHud = p.autoHideHud;
+                if (WALLPAPER_OFFSETS.includes(p.wallpaperOffset)) state.wallpaperOffset = p.wallpaperOffset;
+                if (typeof p.batterySaver === 'boolean') state.batterySaver = p.batterySaver;
+            } catch (e) {}
+        }
+
+        function savePrefs() {
+            if (state.wallpaperMode) return;
+            try {
+                localStorage.setItem('baustellen_uhr_prefs', JSON.stringify({
+                    theme: state.theme,
+                    speed: state.speed,
+                    use24h: state.use24h,
+                    leadBuild: state.leadBuild,
+                    showSeconds: state.showSeconds,
+                    autoRotateShift: state.autoRotateShift,
+                    autoHideHud: state.autoHideHud,
+                    wallpaperOffset: state.wallpaperOffset,
+                    batterySaver: state.batterySaver
+                }));
+            } catch (e) {}
+        }
+
+        // Liest URL-Parameter (z. B. vom Android WallpaperService: ?wallpaper=1&theme=amoled&offset=high)
+        function applyUrlParams() {
+            try {
+                const params = new URLSearchParams(window.location.search || '');
+                if (params.get('wallpaper') === '1' || params.get('mode') === 'wallpaper') {
+                    state.wallpaperMode = true;
+                    state.showSeconds = false;
+                    SoundFX.enabled = false;
+                }
+                const t = params.get('theme');
+                if (t && THEME_ORDER.includes(t)) state.theme = t;
+                const sh = params.get('shift');
+                if (sh && SHIFT_ORDER.includes(sh)) {
+                    state.currentShift = sh;
+                    state.shiftIndex = SHIFT_ORDER.indexOf(sh);
+                }
+                const sp = params.get('speed');
+                if (sp === 'fast' || sp === 'normal') state.speed = sp;
+                const off = params.get('offset');
+                if (off && WALLPAPER_OFFSETS.includes(off)) state.wallpaperOffset = off;
+                const ar = params.get('autoRotate');
+                if (ar === '0' || ar === '1') state.autoRotateShift = ar === '1';
+                const h24 = params.get('24h');
+                if (h24 === '0' || h24 === '1') state.use24h = h24 === '1';
+                const bat = params.get('battery');
+                if (bat === '0' || bat === '1') state.batterySaver = bat === '1';
+                const ld = params.get('lead');
+                if (ld === '0' || ld === '1') state.leadBuild = ld === '1';
+            } catch (e) {}
+        }
+
+        function getSpeedMultiplier() {
+            return state.speed === 'fast' ? 2.15 : 1.0;
+        }
+
+        /* =========================================================================
+         * 5. Partikel-System (Schweißfunken, Staubwolken, Häkchen, Schrauben)
+         * ========================================================================= */
+        const particles = [];
+
+        function spawnSparks(x, y, count = 6, color = '#fde047') {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const spd = 45 + Math.random() * 110;
+                particles.push({
+                    type: 'spark',
+                    x, y,
+                    vx: Math.cos(angle) * spd,
+                    vy: Math.sin(angle) * spd - 35,
+                    life: 0.25 + Math.random() * 0.35,
+                    maxLife: 0.6,
+                    size: 1.5 + Math.random() * 2.2,
+                    color: i % 3 === 0 ? '#ffffff' : (i % 2 === 0 ? '#fb923c' : color)
+                });
+            }
+        }
+
+        function spawnDust(x, y, count = 7, scale = 1) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    type: 'dust',
+                    x: x + (Math.random() - 0.5) * 18 * scale,
+                    y: y + (Math.random() - 0.5) * 6 * scale,
+                    vx: (Math.random() - 0.5) * 35 * scale,
+                    vy: -12 - Math.random() * 28 * scale,
+                    life: 0.45 + Math.random() * 0.4,
+                    maxLife: 0.85,
+                    size: (4 + Math.random() * 7) * scale,
+                    color: state.theme === 'tag' ? 'rgba(241,245,249,0.72)' : 'rgba(203,213,225,0.45)'
+                });
+            }
+        }
+
+        function spawnCheckmark(x, y, text = '✓', color = '#4ade80') {
+            particles.push({
+                type: 'badge',
+                x, y,
+                vx: 0,
+                vy: -28,
+                life: 0.95,
+                maxLife: 0.95,
+                size: 14,
+                text,
+                color
+            });
+        }
+
+        function spawnBolt(x, y) {
+            particles.push({
+                type: 'bolt',
+                x, y,
+                vx: (Math.random() - 0.5) * 90,
+                vy: -80 - Math.random() * 55,
+                rot: Math.random() * Math.PI,
+                vrot: (Math.random() - 0.5) * 14,
+                life: 0.7,
+                maxLife: 0.7,
+                size: 3.5
+            });
+        }
+
+        function updateParticles(dt) {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.life -= dt;
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                    continue;
+                }
+                if (p.type === 'spark') {
+                    p.vy += 260 * dt;
+                    p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                } else if (p.type === 'bolt') {
+                    p.vy += 320 * dt;
+                    p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                    p.rot += p.vrot * dt;
+                } else if (p.type === 'dust') {
+                    p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                    p.size += 10 * dt;
+                } else if (p.type === 'badge') {
+                    p.y += p.vy * dt;
+                    p.vy *= 0.96;
+                }
+            }
+        }
+
+        function drawParticles(ctx) {
+            ctx.save();
+            for (const p of particles) {
+                const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+                ctx.globalAlpha = alpha;
+                if (p.type === 'spark') {
+                    ctx.strokeStyle = p.color;
+                    ctx.lineWidth = p.size;
+                    ctx.lineCap = 'round';
+                    ctx.beginPath();
+                    ctx.moveTo(p.x, p.y);
+                    ctx.lineTo(p.x - p.vx * 0.035, p.y - p.vy * 0.035);
+                    ctx.stroke();
+                } else if (p.type === 'dust') {
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                    ctx.fill();
+                } else if (p.type === 'bolt') {
+                    ctx.save();
+                    ctx.translate(p.x, p.y);
+                    ctx.rotate(p.rot);
+                    ctx.fillStyle = '#94a3b8';
+                    ctx.strokeStyle = '#0f172a';
+                    ctx.lineWidth = 1;
+                    ctx.fillRect(-p.size, -p.size, p.size * 2, p.size * 2);
+                    ctx.strokeRect(-p.size, -p.size, p.size * 2, p.size * 2);
+                    ctx.restore();
+                } else if (p.type === 'badge') {
+                    ctx.font = `700 ${Math.max(11, Math.round(p.size * layout.unit))}px Inter, sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = '#0f172a';
+                    ctx.fillText(p.text, p.x + 1, p.y + 1);
+                    ctx.fillStyle = p.color;
+                    ctx.fillText(p.text, p.x, p.y);
+                }
+            }
+            ctx.restore();
+        }
+
+        /* =========================================================================
+         * 6. Responsive Layout-Engine (App + Live-Wallpaper-Safe-Zones!)
+         * ========================================================================= */
+        const canvas = document.getElementById('clockCanvas');
+        const ctx = canvas.getContext('2d');
+
+        const layout = {
+            w: 800,
+            h: 600,
+            dpr: 1,
+            isPortrait: false,
+            unit: 1,
+            workerScale: 1,
+            groundY: 500,
+            upperFloorY: 250,
+            craneRailY: 70,
+            supplyX: 110,
+            recycleX: 690,
+            forkliftParkX: 185,
+            hutX: 40,
+            hutW: 72,
+            hutH: 60,
+            leftTowerX: 40,
+            rightTowerX: 760,
+            digitW: 110,
+            digitH: 200,
+            segThick: 18,
+            digits: [],
+            colonX: 400,
+            colonY: 300,
+            stars: [],
+            clouds: [],
+            cityBuildings: []
+        };
+
+        const digitState = Array.from({ length: 4 }, () =>
+            Array.from({ length: 7 }, () => ({
+                active: false,
+                targetActive: false,
+                flash: 0
+            }))
+        );
+
+        const jobQueue = [];
+
+        function generateScenery() {
+            layout.stars = [];
+            for (let i = 0; i < 48; i++) {
+                layout.stars.push({
+                    x: Math.random(),
+                    y: Math.random() * 0.65,
+                    r: 0.7 + Math.random() * 1.6,
+                    phase: Math.random() * Math.PI * 2
+                });
+            }
+            layout.clouds = [];
+            for (let i = 0; i < 6; i++) {
+                layout.clouds.push({
+                    x: Math.random(),
+                    y: 0.08 + Math.random() * 0.34,
+                    w: 0.1 + Math.random() * 0.12,
+                    spd: 0.004 + Math.random() * 0.007
+                });
+            }
+            layout.cityBuildings = [];
+            let cx = -0.1;
+            while (cx < 1.15) {
+                const bw = 0.035 + Math.random() * 0.055;
+                const bh = 0.09 + Math.random() * 0.22;
+                const windows = [];
+                const cols = Math.max(2, Math.floor(bw * 65));
+                const rows = Math.max(2, Math.floor(bh * 32));
+                for (let r = 0; r < rows; r++) {
+                    for (let c = 0; c < cols; c++) {
+                        if (Math.random() > 0.65) {
+                            windows.push({ rx: (c + 0.5) / cols, ry: (r + 0.6) / rows });
+                        }
+                    }
+                }
+                layout.cityBuildings.push({ x: cx, w: bw, h: bh, windows });
+                cx += bw - 0.002;
+            }
+        }
+
+        function computeDigitSegments(dx, dy, dw, dh, t) {
+            const gap = Math.max(2.5, t * 0.24);
+            const hLen = Math.max(10, dw - t - gap * 1.6);
+            const vLen = Math.max(10, (dh - t) / 2 - gap * 1.25);
+            const midY = dy + dh / 2;
+
+            return [
+                { idx: 0, horiz: true, x: dx + dw / 2, y: dy + t / 2, len: hLen, thick: t },
+                { idx: 1, horiz: false, x: dx + t / 2, y: dy + t / 2 + gap * 0.6 + vLen / 2, len: vLen, thick: t },
+                { idx: 2, horiz: false, x: dx + dw - t / 2, y: dy + t / 2 + gap * 0.6 + vLen / 2, len: vLen, thick: t },
+                { idx: 3, horiz: true, x: dx + dw / 2, y: midY, len: hLen, thick: t },
+                { idx: 4, horiz: false, x: dx + t / 2, y: midY + gap * 0.6 + vLen / 2, len: vLen, thick: t },
+                { idx: 5, horiz: false, x: dx + dw - t / 2, y: midY + gap * 0.6 + vLen / 2, len: vLen, thick: t },
+                { idx: 6, horiz: true, x: dx + dw / 2, y: dy + dh - t / 2, len: hLen, thick: t }
+            ];
+        }
+
+        function resizeCanvas() {
+            const parentRect = canvas.parentElement ? canvas.parentElement.getBoundingClientRect() : null;
+            const w = Math.max(300, Math.floor((parentRect && parentRect.width) || window.innerWidth || 800));
+            const h = Math.max(300, Math.floor((parentRect && parentRect.height) || window.innerHeight || 600));
+            const dpr = Math.min(window.devicePixelRatio || 1, state.batterySaver ? 1.75 : 2.5);
+
+            canvas.width = Math.floor(w * dpr);
+            canvas.height = Math.floor(h * dpr);
+            canvas.style.width = w + 'px';
+            canvas.style.height = h + 'px';
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            layout.w = w;
+            layout.h = h;
+            layout.dpr = dpr;
+            layout.isPortrait = h > w * 1.06;
+            layout.unit = Math.max(0.7, Math.min(1.45, Math.min(w, h) / 560));
+
+            const isWallpaperLayout = state.wallpaperMode || state.wallpaperPreview;
+
+            if (layout.isPortrait) {
+                // Hochformat (Samsung Galaxy): HH oben, MM unten
+                let topArea = Math.max(76, h * 0.13);
+                let bottomArea = Math.max(132, h * 0.21);
+
+                // Safe-Zones für Live-Hintergrund: lässt unten Platz für Samsung Dock & App-Icons
+                if (isWallpaperLayout) {
+                    if (state.wallpaperOffset === 'top') {
+                        topArea = Math.max(state.wallpaperPreview ? 88 : 54, h * (state.wallpaperPreview ? 0.13 : 0.085));
+                        bottomArea = Math.max(220, h * 0.41);
+                    } else if (state.wallpaperOffset === 'high') {
+                        topArea = Math.max(state.wallpaperPreview ? 90 : 62, h * (state.wallpaperPreview ? 0.14 : 0.105));
+                        bottomArea = Math.max(195, h * 0.31);
+                    } else {
+                        topArea = Math.max(state.wallpaperPreview ? 92 : 70, h * 0.13);
+                        bottomArea = Math.max(162, h * 0.24);
+                    }
+                }
+
+                const availH = Math.max(200, h - topArea - bottomArea);
+                const floorGap = Math.max(28, availH * 0.13);
+                const dwMaxH = (availH - floorGap - 28) / 2;
+                const digitH = Math.max(78, Math.min(220, dwMaxH));
+                const digitW = Math.min(digitH * 0.56, (w - 86) / 2.35);
+                const segThick = Math.max(9, Math.min(22, digitW * 0.175));
+                const gap = Math.max(16, digitW * 0.28);
+                const rowW = digitW * 2 + gap;
+                const startX = (w - rowW) / 2;
+
+                layout.digitW = digitW;
+                layout.digitH = digitH;
+                layout.segThick = segThick;
+                layout.workerScale = Math.max(0.62, Math.min(1.15, digitH / 165));
+
+                layout.craneRailY = Math.max(46, topArea + 4);
+                const upperDigitY = layout.craneRailY + 26;
+                layout.upperFloorY = upperDigitY + digitH + 8;
+                const lowerDigitY = layout.upperFloorY + Math.max(22, floorGap * 0.72);
+                layout.groundY = Math.min(h - bottomArea + 8, lowerDigitY + digitH + 8);
+
+                const actualLowerY = layout.groundY - digitH - 8;
+
+                layout.digits = [
+                    { index: 0, x: startX, y: upperDigitY, w: digitW, h: digitH, floorY: layout.upperFloorY, ladderX: startX - 10, segs: computeDigitSegments(startX, upperDigitY, digitW, digitH, segThick) },
+                    { index: 1, x: startX + digitW + gap, y: upperDigitY, w: digitW, h: digitH, floorY: layout.upperFloorY, ladderX: startX + digitW * 2 + gap + 10, segs: computeDigitSegments(startX + digitW + gap, upperDigitY, digitW, digitH, segThick) },
+                    { index: 2, x: startX, y: actualLowerY, w: digitW, h: digitH, floorY: layout.groundY, ladderX: startX - 10, segs: computeDigitSegments(startX, actualLowerY, digitW, digitH, segThick) },
+                    { index: 3, x: startX + digitW + gap, y: actualLowerY, w: digitW, h: digitH, floorY: layout.groundY, ladderX: startX + digitW * 2 + gap + 10, segs: computeDigitSegments(startX + digitW + gap, actualLowerY, digitW, digitH, segThick) }
+                ];
+
+                layout.colonX = w / 2;
+                layout.colonY = (layout.upperFloorY + actualLowerY) / 2;
+                layout.leftTowerX = Math.max(12, startX - 34);
+                layout.rightTowerX = Math.min(w - 12, startX + rowW + 34);
+                layout.supplyX = Math.max(34, startX * 0.58);
+                layout.recycleX = Math.min(w - 34, w - startX * 0.58);
+                layout.forkliftParkX = Math.max(layout.supplyX + 44, startX - 14);
+                layout.hutX = 12;
+                layout.hutW = 50;
+                layout.hutH = 42;
+            } else {
+                // Querformat (Nachttisch / Desktop / Tablet / Fold): HH : MM nebeneinander
+                let topArea = Math.max(70, h * 0.16);
+                let bottomArea = Math.max(114, h * 0.24);
+
+                if (isWallpaperLayout) {
+                    if (state.wallpaperOffset === 'top') {
+                        topArea = Math.max(46, h * 0.08);
+                        bottomArea = Math.max(155, h * 0.38);
+                    } else if (state.wallpaperOffset === 'high') {
+                        topArea = Math.max(54, h * 0.11);
+                        bottomArea = Math.max(135, h * 0.30);
+                    } else {
+                        topArea = Math.max(58, h * 0.12);
+                        bottomArea = Math.max(110, h * 0.22);
+                    }
+                }
+
+                const availH = Math.max(145, h - topArea - bottomArea);
+                const sideMargin = Math.max(78, w * 0.13);
+                const availW = Math.max(240, w - sideMargin * 2);
+
+                const unitRatio = 4.95;
+                const dwFromW = availW / unitRatio;
+                const digitH = Math.max(92, Math.min(285, availH * 0.84, dwFromW / 0.54));
+                const digitW = digitH * 0.55;
+                const segThick = Math.max(10, Math.min(26, digitW * 0.18));
+                const digitGap = digitW * 0.24;
+                const colonGap = digitW * 0.55;
+                const totalW = digitW * 4 + digitGap * 2 + colonGap;
+                const startX = (w - totalW) / 2;
+
+                layout.digitW = digitW;
+                layout.digitH = digitH;
+                layout.segThick = segThick;
+                layout.workerScale = Math.max(0.68, Math.min(1.28, digitH / 195));
+
+                layout.groundY = h - bottomArea;
+                const digitY = layout.groundY - digitH - Math.max(10, digitH * 0.055);
+                layout.upperFloorY = layout.groundY;
+                layout.craneRailY = Math.max(52, Math.min(digitY - 46, topArea + 10));
+
+                const d0x = startX;
+                const d1x = d0x + digitW + digitGap;
+                const d2x = d1x + digitW + colonGap;
+                const d3x = d2x + digitW + digitGap;
+
+                layout.digits = [
+                    { index: 0, x: d0x, y: digitY, w: digitW, h: digitH, floorY: layout.groundY, ladderX: d0x - 10, segs: computeDigitSegments(d0x, digitY, digitW, digitH, segThick) },
+                    { index: 1, x: d1x, y: digitY, w: digitW, h: digitH, floorY: layout.groundY, ladderX: d1x + digitW + 10, segs: computeDigitSegments(d1x, digitY, digitW, digitH, segThick) },
+                    { index: 2, x: d2x, y: digitY, w: digitW, h: digitH, floorY: layout.groundY, ladderX: d2x - 10, segs: computeDigitSegments(d2x, digitY, digitW, digitH, segThick) },
+                    { index: 3, x: d3x, y: digitY, w: digitW, h: digitH, floorY: layout.groundY, ladderX: d3x + digitW + 10, segs: computeDigitSegments(d3x, digitY, digitW, digitH, segThick) }
+                ];
+
+                layout.colonX = d1x + digitW + colonGap / 2;
+                layout.colonY = digitY + digitH / 2;
+                layout.leftTowerX = Math.max(20, d0x - Math.max(44, sideMargin * 0.72));
+                layout.rightTowerX = Math.min(w - 20, d3x + digitW + Math.max(44, sideMargin * 0.72));
+                layout.supplyX = Math.max(46, Math.min(d0x - 42, layout.leftTowerX + 52));
+                layout.recycleX = Math.min(w - 46, Math.max(d3x + digitW + 42, layout.rightTowerX - 52));
+                layout.forkliftParkX = Math.max(layout.supplyX + 44, d0x - 30);
+                layout.hutX = Math.max(12, layout.leftTowerX - 28);
+                layout.hutW = Math.max(54, Math.min(82, sideMargin * 0.55));
+                layout.hutH = Math.max(46, Math.min(68, digitH * 0.34));
+            }
+
+            // Aktive Figuren sauber auf neue Bodenhöhen nachführen
+            if (typeof workers !== 'undefined') {
+                workers.forEach((wk, i) => {
+                    wk.homeX = getIdleSpot(i);
+                    if (wk.state === 'idle') {
+                        wk.x = wk.homeX;
+                        wk.y = wk.floorY = layout.groundY;
+                    } else if (wk.job) {
+                        const d = layout.digits[wk.job.digitIdx];
+                        if (d) wk.floorY = d.floorY;
+                    }
+                });
+            }
+            if (typeof crane !== 'undefined') {
+                crane.x = Math.max(layout.leftTowerX + 20, Math.min(layout.rightTowerX - 20, crane.x));
+                if (crane.state === 'idle') crane.hookY = layout.craneRailY + 26;
+            }
+            if (typeof forklift !== 'undefined') {
+                forklift.y = layout.groundY;
+                if (forklift.state === 'idle') forklift.x = layout.forkliftParkX;
+            }
+            if (typeof wheelbarrows !== 'undefined') {
+                wheelbarrows.forEach((bw, i) => {
+                    bw.homeX = getBarrowHomeX(i);
+                    bw.floorY = getBarrowFloorY(i);
+                    if (bw.state === 'idle') {
+                        bw.x = bw.homeX;
+                        bw.y = bw.floorY;
+                    }
+                });
+            }
+        }
+
+        /* =========================================================================
+         * 7. Uhrzeit, Segment-Auftragsplanung & Hilfsfunktionen
+         * ========================================================================= */
+        function getFormattedTimeParts(date) {
+            let h = date.getHours();
+            const m = date.getMinutes();
+            if (state.use24h) {
+                state.lastAmPm = '';
+                return String(h).padStart(2, '0') + String(m).padStart(2, '0');
+            }
+            state.lastAmPm = h >= 12 ? 'PM' : 'AM';
+            h = h % 12;
+            if (h === 0) h = 12;
+            const hStr = h < 10 ? ' ' + String(h) : String(h);
+            return hStr + String(m).padStart(2, '0');
+        }
+
+        function setDigitImmediate(di, ch) {
+            const pattern = SEGMENT_MAP[ch] || SEGMENT_MAP[' '];
+            for (let si = 0; si < 7; si++) {
+                digitState[di][si].active = pattern[si] === 1;
+                digitState[di][si].targetActive = pattern[si] === 1;
+                digitState[di][si].flash = 0;
+            }
+        }
+
+        function getIdleSpot(i) {
+            const positions = [
+                layout.supplyX + 18,
+                layout.digits[0] ? layout.digits[0].x + layout.digitW * 0.5 : layout.w * 0.25,
+                layout.digits[1] ? layout.digits[1].x + layout.digitW * 0.5 : layout.w * 0.42,
+                layout.digits[2] ? layout.digits[2].x + layout.digitW * 0.5 : layout.w * 0.58,
+                layout.digits[3] ? layout.digits[3].x + layout.digitW * 0.5 : layout.w * 0.75,
+                layout.recycleX - 18
+            ];
+            return Math.max(24, Math.min(layout.w - 24, positions[i % positions.length]));
+        }
+
+        function getBarrowHomeX(i) {
+            if (i === 0) {
+                return Math.max(layout.supplyX + 20, layout.leftTowerX + 64);
+            }
+            return Math.min(layout.recycleX - 20, layout.rightTowerX - 64);
+        }
+
+        function getBarrowFloorY(i) {
+            if (layout.isPortrait && i === 1) {
+                return layout.upperFloorY;
+            }
+            return layout.groundY;
+        }
+
+        function getBeamSlotPos(di, si) {
+            const d = layout.digits[di];
+            if (!d || !d.segs[si]) return { x: layout.w / 2, y: layout.groundY - 60, len: 40, thick: 12, horiz: true, floorY: layout.groundY, ladderX: layout.w / 2 };
+            const s = d.segs[si];
+            return {
+                x: s.x,
+                y: s.y,
+                len: s.len,
+                thick: s.thick,
+                horiz: s.horiz,
+                floorY: d.floorY,
+                ladderX: d.ladderX
+            };
+        }
+
+        function choosePreferredRole(di, si) {
+            if (state.currentShift === 'stapler') {
+                const d = layout.digits[di];
+                if (d && d.floorY === layout.groundY) return 'forklift';
+                return si === 0 ? 'crane' : 'worker';
+            }
+            if (state.currentShift === 'schubkarre') {
+                return 'barrow';
+            }
+            if (si === 0) return 'crane';
+            if ((si === 3 || si === 6 || si === 4 || si === 5) && (!layout.isPortrait || di >= 2)) {
+                return Math.random() < 0.5 ? 'forklift' : 'barrow';
+            }
+            return Math.random() < 0.4 ? 'barrow' : 'worker';
+        }
+
+        function scheduleBuildTo(targetKey, forceRebuild = false, keepShift = false) {
+            if (!keepShift && state.autoRotateShift) {
+                state.shiftIndex = (state.shiftIndex + 1) % SHIFT_ORDER.length;
+                state.currentShift = SHIFT_ORDER[state.shiftIndex];
+                updateShiftUI();
+            }
+
+            if (forceRebuild) {
+                jobQueue.length = 0;
+                crane.resetJob();
+                forklift.resetJob();
+                wheelbarrows.forEach((bw) => bw.resetJob());
+                workers.forEach((wk) => wk.resetJob());
+                for (let di = 0; di < 4; di++) {
+                    for (let si = 0; si < 7; si++) {
+                        if (digitState[di][si].active) {
+                            const pos = getBeamSlotPos(di, si);
+                            spawnDust(pos.x, pos.y, 4, layout.unit * 0.7);
+                        }
+                        digitState[di][si].active = false;
+                        digitState[di][si].targetActive = false;
+                    }
+                }
+            }
+
+            for (let di = 0; di < 4; di++) {
+                const ch = targetKey[di] || ' ';
+                const pattern = SEGMENT_MAP[ch] || SEGMENT_MAP[' '];
+                for (let si = 0; si < 7; si++) {
+                    digitState[di][si].targetActive = pattern[si] === 1;
+                }
+            }
+
+            state.lastTargetKey = targetKey;
+            reconcileSegments();
+
+            if (jobQueue.length > 0) {
+                state.hadActiveJobs = true;
+                SoundFX.playWhistle(0.032);
+            }
+        }
+
+        function reconcileSegments() {
+            for (let di = 0; di < 4; di++) {
+                for (let si = 0; si < 7; si++) {
+                    const seg = digitState[di][si];
+                    const want = seg.targetActive;
+
+                    for (let i = jobQueue.length - 1; i >= 0; i--) {
+                        const q = jobQueue[i];
+                        if (!q.assigned && q.digitIdx === di && q.segIdx === si) {
+                            const obsolete =
+                                (q.action === 'install' && (!want || seg.active)) ||
+                                (q.action === 'remove' && (want || !seg.active));
+                            if (obsolete) {
+                                jobQueue.splice(i, 1);
+                            }
+                        }
+                    }
+
+                    if (isSegmentLocked(di, si) || hasPendingJobsFor(di, si)) continue;
+
+                    if (seg.active && !want) {
+                        jobQueue.push({
+                            digitIdx: di,
+                            segIdx: si,
+                            action: 'remove',
+                            preferredRole: choosePreferredRole(di, si),
+                            assigned: false,
+                            createdAt: state.globalTime
+                        });
+                    } else if (!seg.active && want) {
+                        jobQueue.push({
+                            digitIdx: di,
+                            segIdx: si,
+                            action: 'install',
+                            preferredRole: choosePreferredRole(di, si),
+                            assigned: false,
+                            createdAt: state.globalTime
+                        });
+                    }
+                }
+            }
+        }
+
+        function isSegmentLocked(di, si) {
+            if (crane.job && crane.job.digitIdx === di && crane.job.segIdx === si) return true;
+            if (forklift.job && forklift.job.digitIdx === di && forklift.job.segIdx === si) return true;
+            for (const bw of wheelbarrows) {
+                if (bw.job && bw.job.digitIdx === di && bw.job.segIdx === si) return true;
+            }
+            for (const wk of workers) {
+                if (wk.job && wk.job.digitIdx === di && wk.job.segIdx === si) return true;
+            }
+            return false;
+        }
+
+        function finishWorkAtSlot(unit, pos) {
+            const job = unit.job;
+            if (!job) {
+                return { carryToRecycle: false };
+            }
+            const seg = digitState[job.digitIdx][job.segIdx];
+            const want = seg.targetActive;
+            let carryToRecycle = false;
+
+            for (let i = jobQueue.length - 1; i >= 0; i--) {
+                const q = jobQueue[i];
+                if (q === job || (!q.assigned && q.digitIdx === job.digitIdx && q.segIdx === job.segIdx)) {
+                    jobQueue.splice(i, 1);
+                }
+            }
+
+            if (job.action === 'install') {
+                if (want) {
+                    seg.active = true;
+                    seg.flash = 1.0;
+                    unit.carrying = false;
+                    SoundFX.playThud();
+                    spawnCheckmark(pos.x, pos.y - 16, '✓', '#4ade80');
+                } else {
+                    unit.carrying = true;
+                    carryToRecycle = true;
+                }
+            } else {
+                if (!want) {
+                    seg.active = false;
+                    unit.carrying = true;
+                    carryToRecycle = true;
+                    spawnBolt(pos.x, pos.y);
+                } else {
+                    seg.active = true;
+                    seg.flash = 0.7;
+                    unit.carrying = false;
+                    SoundFX.playThud();
+                    spawnCheckmark(pos.x, pos.y - 16, '✓', '#4ade80');
+                }
+            }
+
+            unit.job = null;
+            reconcileSegments();
+            return { carryToRecycle };
+        }
+
+        function hasPendingJobsFor(di, si) {
+            return jobQueue.some(j => j.digitIdx === di && j.segIdx === si);
+        }
+
+        /* =========================================================================
+         * 8. Figuren & Fahrzeuge: Laufkran, Gabelstapler, Schubkarren, Bauarbeiter
+         * ========================================================================= */
+        const crane = {
+            x: 400,
+            hookY: 96,
+            state: 'idle',
+            job: null,
+            carrying: false,
+            timer: 0,
+            sparkTimer: 0,
+            resetJob() {
+                this.job = null;
+                this.carrying = false;
+                this.state = 'idle';
+                this.timer = 0;
+            }
+        };
+
+        const forklift = {
+            x: 185,
+            y: 500,
+            facing: 1,
+            forkLift: 0,
+            targetLift: 0,
+            wheelRot: 0,
+            carrying: false,
+            honkTimer: 0,
+            beepTimer: 0,
+            sparkTimer: 0,
+            state: 'idle',
+            job: null,
+            timer: 0,
+            resetJob() {
+                this.job = null;
+                this.carrying = false;
+                this.targetLift = 0;
+                this.state = 'idle';
+                this.timer = 0;
+            }
+        };
+
+        const wheelbarrows = [
+            { color: '#22c55e', dark: '#15803d', helmet: '#facc15', vest: '#f97316', skin: '#f1c27d' },
+            { color: '#38bdf8', dark: '#0369a1', helmet: '#f8fafc', vest: '#84cc16', skin: '#e0ac69' }
+        ].map((cfg, idx) => ({
+            id: idx,
+            ...cfg,
+            x: 150 + idx * 450,
+            y: 500,
+            homeX: 150 + idx * 450,
+            floorY: 500,
+            facing: idx === 0 ? 1 : -1,
+            wheelRot: 0,
+            tipAngle: 0,
+            carrying: false,
+            workerOffsetY: 0,
+            workerAtSlot: false,
+            walkPhase: idx * 2.1,
+            sparkTimer: 0,
+            squeakTimer: 0,
+            state: 'idle',
+            job: null,
+            timer: 0,
+            resetJob() {
+                this.job = null;
+                this.carrying = false;
+                this.tipAngle = 0;
+                this.workerOffsetY = 0;
+                this.workerAtSlot = false;
+                this.state = 'idle';
+                this.timer = 0;
+            }
+        }));
+
+        const workers = WORKER_OUTFITS.map((outfit, idx) => ({
+            id: idx,
+            outfit,
+            x: 120 + idx * 90,
+            y: 500,
+            homeX: 120 + idx * 90,
+            floorY: 500,
+            facing: idx % 2 === 0 ? 1 : -1,
+            walkPhase: idx * 1.4,
+            idleTimer: 1 + Math.random() * 3,
+            idleOffset: 0,
+            waveTimer: 0,
+            carrying: false,
+            tool: idx % 2 === 0 ? 'wrench' : 'welder',
+            state: 'idle',
+            job: null,
+            timer: 0,
+            sparkTimer: 0,
+            triggerWave() {
+                this.waveTimer = 1.4;
+                spawnCheckmark(this.x, this.y - 38 * layout.workerScale, 'Hey!', '#facc15');
+            },
+            resetJob() {
+                this.job = null;
+                this.carrying = false;
+                this.state = 'idle';
+                this.timer = 0;
+                this.y = this.floorY;
+            }
+        }));
+
+        function moveToward(curr, target, speed, dt) {
+            const diff = target - curr;
+            const step = speed * dt;
+            if (Math.abs(diff) <= step) return target;
+            return curr + Math.sign(diff) * step;
+        }
+
+        function assignJobs() {
+            const unassigned = jobQueue.filter(j => !j.assigned);
+            if (unassigned.length === 0) return;
+
+            const tryTake = (predicate) => {
+                const job = unassigned.find(predicate);
+                if (!job) return null;
+                job.assigned = true;
+                const uIdx = unassigned.indexOf(job);
+                if (uIdx !== -1) unassigned.splice(uIdx, 1);
+                return job;
+            };
+
+            if (crane.state === 'idle') {
+                const j = tryTake(job => job.preferredRole === 'crane') ||
+                          (state.currentShift === 'mix' ? tryTake(job => job.segIdx === 0 || job.segIdx === 1 || job.segIdx === 2) : null) ||
+                          (state.currentShift !== 'stapler' ? tryTake(job => job.segIdx === 0) : null);
+                if (j) {
+                    crane.job = j;
+                    crane.carrying = false;
+                    crane.state = j.action === 'install' ? 'to_supply' : 'to_target';
+                }
+            }
+
+            if (forklift.state === 'idle') {
+                const isGround = (job) => layout.digits[job.digitIdx].floorY === layout.groundY;
+                const j = tryTake(job => isGround(job) && job.preferredRole === 'forklift') ||
+                          (state.currentShift === 'stapler' ? tryTake(job => isGround(job)) : null) ||
+                          (state.currentShift === 'mix' ? tryTake(job => isGround(job) && (job.segIdx >= 3)) : null);
+                if (j) {
+                    forklift.job = j;
+                    forklift.carrying = false;
+                    forklift.state = j.action === 'install' ? 'to_supply' : 'to_target';
+                }
+            }
+
+            for (const bw of wheelbarrows) {
+                if (bw.state !== 'idle') continue;
+                const sameFloor = (job) => !layout.isPortrait || layout.digits[job.digitIdx].floorY === bw.floorY;
+                const j = tryTake(job => sameFloor(job) && job.preferredRole === 'barrow') ||
+                          (state.currentShift === 'schubkarre' ? tryTake(job => sameFloor(job)) : null) ||
+                          (state.currentShift === 'mix' ? tryTake(job => sameFloor(job)) : null);
+                if (j) {
+                    bw.job = j;
+                    bw.carrying = false;
+                    bw.state = j.action === 'install' ? 'to_supply' : 'to_target';
+                }
+            }
+
+            for (const wk of workers) {
+                if (wk.state !== 'idle') continue;
+                const j = tryTake(job => job.preferredRole === 'worker') ||
+                          tryTake(job => state.globalTime - job.createdAt > (state.currentShift === 'mix' ? 0.1 : 0.55));
+                if (j) {
+                    wk.job = j;
+                    wk.carrying = false;
+                    wk.floorY = layout.digits[j.digitIdx].floorY;
+                    wk.state = j.action === 'install' ? 'to_supply' : 'to_ladder';
+                }
+            }
+        }
+
+        function updateCrane(dt, spd) {
+            const c = crane;
+            const speedX = 145 * spd * layout.unit;
+            const speedY = 175 * spd * layout.unit;
+            const parkHookY = layout.craneRailY + 26;
+
+            if (c.state === 'idle') {
+                c.hookY = moveToward(c.hookY, parkHookY, speedY, dt);
+                return;
+            }
+            const needsJob = (c.state === 'to_supply' || c.state === 'pickup' || c.state === 'to_target' || c.state === 'work');
+            if (needsJob && !c.job) { c.resetJob(); return; }
+            const pos = c.job ? getBeamSlotPos(c.job.digitIdx, c.job.segIdx) : null;
+
+            if (c.state === 'to_supply') {
+                c.hookY = moveToward(c.hookY, parkHookY, speedY, dt);
+                c.x = moveToward(c.x, layout.supplyX, speedX, dt);
+                if (Math.abs(c.x - layout.supplyX) < 2 && Math.abs(c.hookY - parkHookY) < 2) {
+                    c.state = 'pickup';
+                    c.timer = 0.25 / spd;
+                }
+            } else if (c.state === 'pickup') {
+                const grabY = Math.max(layout.craneRailY + 24, layout.groundY - 24 * layout.unit);
+                c.hookY = moveToward(c.hookY, grabY, speedY, dt);
+                if (Math.abs(c.hookY - grabY) < 2) {
+                    c.carrying = true;
+                    SoundFX.playClink();
+                    c.state = 'to_target';
+                }
+            } else if (c.state === 'to_target') {
+                const safeY = Math.max(layout.craneRailY + 18, Math.min(parkHookY, pos.y - 20));
+                if (Math.abs(c.x - pos.x) < 2) {
+                    c.hookY = moveToward(c.hookY, pos.y, speedY, dt);
+                    if (Math.abs(c.hookY - pos.y) < 2) {
+                        c.state = 'work';
+                        c.timer = 0.55 / spd;
+                        c.sparkTimer = 0;
+                    }
+                } else {
+                    c.hookY = moveToward(c.hookY, safeY, speedY, dt);
+                    if (Math.abs(c.hookY - safeY) < 12) {
+                        c.x = moveToward(c.x, pos.x, speedX, dt);
+                    }
+                }
+            } else if (c.state === 'work') {
+                c.timer -= dt;
+                c.sparkTimer -= dt;
+                if (c.sparkTimer <= 0) {
+                    c.sparkTimer = 0.1;
+                    spawnSparks(pos.x, pos.y, 4, c.job.action === 'install' ? '#fde047' : '#fb923c');
+                    if (c.job.action === 'install') SoundFX.playWeld();
+                    else SoundFX.playClink();
+                }
+                if (c.timer <= 0) {
+                    const res = finishWorkAtSlot(c, pos);
+                    c.state = res.carryToRecycle ? 'to_recycle' : 'returning';
+                }
+            } else if (c.state === 'to_recycle') {
+                if (Math.abs(c.x - layout.recycleX) < 2) {
+                    const dropY = Math.max(layout.craneRailY + 24, layout.groundY - 26 * layout.unit);
+                    c.hookY = moveToward(c.hookY, dropY, speedY, dt);
+                    if (Math.abs(c.hookY - dropY) < 2) {
+                        c.carrying = false;
+                        SoundFX.playThud();
+                        spawnDust(layout.recycleX, layout.groundY - 8, 7, layout.workerScale);
+                        c.job = null;
+                        c.state = 'returning';
+                    }
+                } else {
+                    c.hookY = moveToward(c.hookY, parkHookY, speedY, dt);
+                    if (Math.abs(c.hookY - parkHookY) < 14) {
+                        c.x = moveToward(c.x, layout.recycleX, speedX, dt);
+                    }
+                }
+            } else if (c.state === 'returning') {
+                c.hookY = moveToward(c.hookY, parkHookY, speedY, dt);
+                if (Math.abs(c.hookY - parkHookY) < 6) {
+                    c.state = 'idle';
+                }
+            }
+        }
+
+        function updateForklift(dt, spd) {
+            const f = forklift;
+            f.y = layout.groundY;
+            const speedX = 128 * spd * layout.unit;
+            const liftSpeed = 145 * spd * layout.unit;
+            const forkBaseOffset = 10 * layout.workerScale;
+
+            if (f.honkTimer > 0) f.honkTimer -= dt;
+            if (f.beepTimer > 0) f.beepTimer -= dt;
+
+            const moveX = (tx) => {
+                const diff = tx - f.x;
+                if (Math.abs(diff) > 1.5) {
+                    const dir = Math.sign(diff);
+                    const prevX = f.x;
+                    f.x = moveToward(f.x, tx, speedX, dt);
+                    const moved = f.x - prevX;
+                    f.wheelRot += moved / (6 * layout.workerScale);
+                    const isReversing = (f.state === 'returning' || f.state === 'to_recycle') && dir === -1;
+                    if (!isReversing) {
+                        f.facing = dir;
+                    } else if (f.beepTimer <= 0) {
+                        f.beepTimer = 0.55;
+                        SoundFX.playBeep();
+                    }
+                }
+            };
+
+            if (f.state === 'idle') {
+                f.targetLift = 0;
+                f.forkLift = moveToward(f.forkLift, 0, liftSpeed, dt);
+                moveX(layout.forkliftParkX);
+                return;
+            }
+            const needsJob = (f.state === 'to_supply' || f.state === 'load' || f.state === 'to_target' || f.state === 'raise' || f.state === 'work');
+            if (needsJob && !f.job) { f.resetJob(); return; }
+
+            const pos = f.job ? getBeamSlotPos(f.job.digitIdx, f.job.segIdx) : null;
+            const standOffset = 22 * layout.workerScale;
+            const standX = pos ? (pos.x < layout.w / 2 ? pos.x + standOffset : pos.x - standOffset) : f.x;
+            const neededLift = pos ? Math.max(0, (f.y - forkBaseOffset) - pos.y) : 0;
+
+            if (f.state === 'to_supply') {
+                f.forkLift = moveToward(f.forkLift, 0, liftSpeed, dt);
+                moveX(layout.supplyX + 24 * layout.workerScale);
+                if (Math.abs(f.x - (layout.supplyX + 24 * layout.workerScale)) < 2) {
+                    f.facing = -1;
+                    f.state = 'load';
+                    f.timer = 0.35 / spd;
+                }
+            } else if (f.state === 'load') {
+                f.timer -= dt;
+                if (f.timer <= 0) {
+                    f.carrying = true;
+                    SoundFX.playClink();
+                    f.state = 'to_target';
+                }
+            } else if (f.state === 'to_target') {
+                f.forkLift = moveToward(f.forkLift, Math.min(20, neededLift * 0.25), liftSpeed, dt);
+                moveX(standX);
+                if (Math.abs(f.x - standX) < 2) {
+                    f.facing = pos.x >= f.x ? 1 : -1;
+                    f.state = 'raise';
+                }
+            } else if (f.state === 'raise') {
+                f.forkLift = moveToward(f.forkLift, neededLift, liftSpeed, dt);
+                if (Math.abs(f.forkLift - neededLift) < 2) {
+                    f.state = 'work';
+                    f.timer = 0.5 / spd;
+                    f.sparkTimer = 0;
+                }
+            } else if (f.state === 'work') {
+                f.timer -= dt;
+                f.sparkTimer -= dt;
+                if (f.sparkTimer <= 0) {
+                    f.sparkTimer = 0.1;
+                    spawnSparks(pos.x, pos.y, 4, '#fde047');
+                    if (f.job.action === 'install') SoundFX.playWeld();
+                    else SoundFX.playClink();
+                }
+                if (f.timer <= 0) {
+                    finishWorkAtSlot(f, pos);
+                    f.state = 'lower';
+                }
+            } else if (f.state === 'lower') {
+                f.forkLift = moveToward(f.forkLift, f.carrying ? 12 : 0, liftSpeed, dt);
+                if (Math.abs(f.forkLift - (f.carrying ? 12 : 0)) < 2) {
+                    f.state = f.carrying ? 'to_recycle' : 'returning';
+                }
+            } else if (f.state === 'to_recycle') {
+                moveX(layout.recycleX - 24 * layout.workerScale);
+                if (Math.abs(f.x - (layout.recycleX - 24 * layout.workerScale)) < 2) {
+                    f.facing = 1;
+                    f.state = 'unload';
+                    f.timer = 0.35 / spd;
+                }
+            } else if (f.state === 'unload') {
+                f.timer -= dt;
+                if (f.timer <= 0) {
+                    f.carrying = false;
+                    SoundFX.playThud();
+                    spawnDust(layout.recycleX, layout.groundY - 8, 8, layout.workerScale);
+                    f.job = null;
+                    f.state = 'returning';
+                }
+            } else if (f.state === 'returning') {
+                f.forkLift = moveToward(f.forkLift, 0, liftSpeed, dt);
+                moveX(layout.forkliftParkX);
+                if (Math.abs(f.x - layout.forkliftParkX) < 2) {
+                    f.facing = 1;
+                    f.state = 'idle';
+                }
+            }
+        }
+
+        function updateWheelbarrows(dt, spd) {
+            const speedX = 112 * spd * layout.unit;
+            const climbSpd = 125 * spd * layout.unit;
+
+            for (const bw of wheelbarrows) {
+                bw.y = bw.floorY;
+                if (bw.squeakTimer > 0) bw.squeakTimer -= dt;
+
+                const pushTo = (tx) => {
+                    const prevX = bw.x;
+                    bw.x = moveToward(bw.x, tx, speedX, dt);
+                    const moved = bw.x - prevX;
+                    if (Math.abs(moved) > 0.1) {
+                        bw.facing = Math.sign(moved);
+                        bw.wheelRot += moved / (5 * layout.workerScale);
+                        bw.walkPhase += Math.abs(moved) * 0.28;
+                        if (bw.carrying && bw.squeakTimer <= 0) {
+                            bw.squeakTimer = 1.4 + Math.random() * 1.2;
+                            SoundFX.playSqueak();
+                        }
+                    }
+                };
+
+                if (bw.state === 'idle') {
+                    bw.tipAngle = moveToward(bw.tipAngle, 0, 4 * dt, dt);
+                    bw.workerOffsetY = moveToward(bw.workerOffsetY, 0, climbSpd, dt);
+                    pushTo(bw.homeX);
+                    continue;
+                }
+                const needsJob = (bw.state === 'to_supply' || bw.state === 'load' || bw.state === 'to_target' || bw.state === 'climb_up' || bw.state === 'work');
+                if (needsJob && !bw.job) { bw.resetJob(); continue; }
+
+                const pos = bw.job ? getBeamSlotPos(bw.job.digitIdx, bw.job.segIdx) : null;
+                const supplyStop = layout.supplyX + 18 * layout.workerScale;
+                const recycleStop = layout.recycleX - 18 * layout.workerScale;
+
+                if (bw.state === 'to_supply') {
+                    bw.tipAngle = moveToward(bw.tipAngle, 0, 5 * dt, dt);
+                    pushTo(supplyStop);
+                    if (Math.abs(bw.x - supplyStop) < 2) {
+                        bw.state = 'load';
+                        bw.timer = 0.35 / spd;
+                    }
+                } else if (bw.state === 'load') {
+                    bw.timer -= dt;
+                    if (bw.timer <= 0) {
+                        bw.carrying = true;
+                        SoundFX.playClink();
+                        bw.state = 'to_target';
+                    }
+                } else if (bw.state === 'to_target') {
+                    pushTo(pos.x);
+                    if (Math.abs(bw.x - pos.x) < 2) {
+                        bw.state = 'climb_up';
+                    }
+                } else if (bw.state === 'climb_up') {
+                    const targetOff = Math.min(0, pos.y - bw.y + 12 * layout.workerScale);
+                    bw.workerOffsetY = moveToward(bw.workerOffsetY, targetOff, climbSpd, dt);
+                    bw.walkPhase += dt * 11;
+                    if (Math.abs(bw.workerOffsetY - targetOff) < 2) {
+                        bw.state = 'work';
+                        bw.timer = 0.5 / spd;
+                        bw.sparkTimer = 0;
+                    }
+                } else if (bw.state === 'work') {
+                    bw.timer -= dt;
+                    bw.sparkTimer -= dt;
+                    if (bw.sparkTimer <= 0) {
+                        bw.sparkTimer = 0.1;
+                        spawnSparks(pos.x, pos.y, 4, '#fde047');
+                        if (bw.job.action === 'install') SoundFX.playWeld();
+                        else SoundFX.playClink();
+                    }
+                    if (bw.timer <= 0) {
+                        finishWorkAtSlot(bw, pos);
+                        bw.state = 'climb_down';
+                    }
+                } else if (bw.state === 'climb_down') {
+                    bw.workerOffsetY = moveToward(bw.workerOffsetY, 0, climbSpd, dt);
+                    bw.walkPhase += dt * 10;
+                    if (Math.abs(bw.workerOffsetY) < 2) {
+                        bw.state = bw.carrying ? 'to_recycle' : 'returning';
+                    }
+                } else if (bw.state === 'to_recycle') {
+                    pushTo(recycleStop);
+                    if (Math.abs(bw.x - recycleStop) < 2) {
+                        bw.facing = 1;
+                        bw.state = 'tip';
+                        bw.timer = 0.55 / spd;
+                    }
+                } else if (bw.state === 'tip') {
+                    bw.timer -= dt;
+                    bw.tipAngle = moveToward(bw.tipAngle, 0.72, 3.8 * dt, dt);
+                    if (bw.carrying && (bw.tipAngle > 0.45 || bw.timer <= 0)) {
+                        bw.carrying = false;
+                        SoundFX.playThud();
+                        spawnDust(layout.recycleX, bw.floorY - 8, 9, layout.workerScale);
+                    }
+                    if (bw.timer <= 0) {
+                        bw.job = null;
+                        bw.state = 'returning';
+                    }
+                } else if (bw.state === 'returning') {
+                    bw.tipAngle = moveToward(bw.tipAngle, 0, 4.5 * dt, dt);
+                    pushTo(bw.homeX);
+                    if (Math.abs(bw.x - bw.homeX) < 2) {
+                        bw.state = 'idle';
+                    }
+                }
+            }
+        }
+
+        function updateWorkers(dt, spd) {
+            const walkSpeed = 105 * spd * layout.unit;
+            const climbSpeed = 100 * spd * layout.unit;
+
+            for (const wk of workers) {
+                if (wk.waveTimer > 0) wk.waveTimer -= dt;
+
+                if (wk.state === 'idle') {
+                    wk.y = moveToward(wk.y, layout.groundY, climbSpeed, dt);
+                    wk.idleTimer -= dt;
+                    if (wk.idleTimer <= 0) {
+                        wk.idleTimer = 2.0 + Math.random() * 3.0;
+                        wk.idleOffset = (Math.random() - 0.5) * 26 * layout.unit;
+                    }
+                    const tx = wk.homeX + wk.idleOffset;
+                    const diff = tx - wk.x;
+                    if (Math.abs(diff) > 1.5) {
+                        wk.facing = Math.sign(diff);
+                        wk.x = moveToward(wk.x, tx, walkSpeed * 0.25, dt);
+                        wk.walkPhase += dt * 4.5;
+                    }
+                    continue;
+                }
+
+                const needsJob = (wk.state === 'to_supply' || wk.state === 'pickup' || wk.state === 'to_ladder' || wk.state === 'climb_up' || wk.state === 'work');
+                if (needsJob && !wk.job) { wk.resetJob(); continue; }
+                const pos = wk.job ? getBeamSlotPos(wk.job.digitIdx, wk.job.segIdx) : null;
+                const supplyX = layout.supplyX + (wk.id - 2.5) * 6;
+                const recycleX = layout.recycleX + (wk.id - 2.5) * 6;
+
+                if (wk.state === 'to_supply') {
+                    wk.y = moveToward(wk.y, layout.groundY, climbSpeed, dt);
+                    wk.facing = supplyX >= wk.x ? 1 : -1;
+                    wk.x = moveToward(wk.x, supplyX, walkSpeed, dt);
+                    wk.walkPhase += dt * 10;
+                    if (Math.abs(wk.x - supplyX) < 2) {
+                        wk.state = 'pickup';
+                        wk.timer = 0.28 / spd;
+                    }
+                } else if (wk.state === 'pickup') {
+                    wk.timer -= dt;
+                    if (wk.timer <= 0) {
+                        wk.carrying = true;
+                        SoundFX.playClink();
+                        wk.state = 'to_ladder';
+                    }
+                } else if (wk.state === 'to_ladder') {
+                    wk.facing = pos.x >= wk.x ? 1 : -1;
+                    wk.x = moveToward(wk.x, pos.x, walkSpeed, dt);
+                    wk.y = moveToward(wk.y, pos.floorY, climbSpeed, dt);
+                    wk.walkPhase += dt * 10;
+                    if (Math.abs(wk.x - pos.x) < 2 && Math.abs(wk.y - pos.floorY) < 2) {
+                        wk.state = 'climb_up';
+                    }
+                } else if (wk.state === 'climb_up') {
+                    const targetY = Math.min(pos.floorY, pos.y + 12 * layout.workerScale);
+                    wk.y = moveToward(wk.y, targetY, climbSpeed, dt);
+                    wk.walkPhase += dt * 11;
+                    if (Math.abs(wk.y - targetY) < 2) {
+                        wk.state = 'work';
+                        wk.timer = 0.55 / spd;
+                        wk.sparkTimer = 0;
+                    }
+                } else if (wk.state === 'work') {
+                    wk.timer -= dt;
+                    wk.sparkTimer -= dt;
+                    if (wk.sparkTimer <= 0) {
+                        wk.sparkTimer = 0.1;
+                        spawnSparks(pos.x, pos.y, 4, wk.job.action === 'install' ? '#38bdf8' : '#fb923c');
+                        if (wk.job.action === 'install') SoundFX.playWeld();
+                        else SoundFX.playClink();
+                    }
+                    if (wk.timer <= 0) {
+                        finishWorkAtSlot(wk, pos);
+                        wk.state = 'climb_down';
+                    }
+                } else if (wk.state === 'climb_down') {
+                    wk.y = moveToward(wk.y, layout.groundY, climbSpeed, dt);
+                    wk.walkPhase += dt * 10;
+                    if (Math.abs(wk.y - layout.groundY) < 2) {
+                        wk.state = wk.carrying ? 'to_recycle' : 'returning';
+                    }
+                } else if (wk.state === 'to_recycle') {
+                    wk.facing = recycleX >= wk.x ? 1 : -1;
+                    wk.x = moveToward(wk.x, recycleX, walkSpeed, dt);
+                    wk.walkPhase += dt * 10;
+                    if (Math.abs(wk.x - recycleX) < 2) {
+                        wk.state = 'drop';
+                        wk.timer = 0.25 / spd;
+                    }
+                } else if (wk.state === 'drop') {
+                    wk.timer -= dt;
+                    if (wk.timer <= 0) {
+                        wk.carrying = false;
+                        SoundFX.playThud();
+                        spawnDust(recycleX, layout.groundY - 6, 7, layout.workerScale);
+                        wk.job = null;
+                        wk.state = 'returning';
+                    }
+                } else if (wk.state === 'returning') {
+                    wk.y = moveToward(wk.y, layout.groundY, climbSpeed, dt);
+                    wk.facing = wk.homeX >= wk.x ? 1 : -1;
+                    wk.x = moveToward(wk.x, wk.homeX, walkSpeed, dt);
+                    wk.walkPhase += dt * 8;
+                    if (Math.abs(wk.x - wk.homeX) < 2 && Math.abs(wk.y - layout.groundY) < 2) {
+                        wk.state = 'idle';
+                    }
+                }
+            }
+        }
+
+        /* =========================================================================
+         * 9. Zeichnen: Hintergrund (inkl. Parallax & Wallpaper-Scrims), Gerüst & Lager
+         * ========================================================================= */
+        function drawSkyAndScenery(theme) {
+            const { w, h, groundY, unit } = layout;
+            const px = state.parallaxX;
+
+            // Himmel-Verlauf
+            const grad = ctx.createLinearGradient(0, 0, 0, groundY);
+            grad.addColorStop(0, theme.skyTop);
+            grad.addColorStop(1, theme.skyBottom);
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, w, h);
+
+            // Sterne (Nacht, mit sanftem Parallax beim Seitenwischen)
+            if (theme.stars) {
+                const starShift = -px * 14 * unit;
+                for (const s of layout.stars) {
+                    const alpha = 0.4 + 0.55 * Math.sin(state.globalTime * 1.8 + s.phase);
+                    ctx.fillStyle = `rgba(255, 251, 235, ${alpha.toFixed(2)})`;
+                    ctx.beginPath();
+                    ctx.arc(s.x * w + starShift, s.y * groundY, s.r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            // Wolken (Tag, mit Parallax)
+            if (theme.clouds) {
+                const cloudShift = -px * 22 * unit;
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+                for (const cl of layout.clouds) {
+                    const cx = ((cl.x + state.globalTime * cl.spd) % 1.25 - 0.12) * w + cloudShift;
+                    const cy = cl.y * groundY;
+                    const cw = cl.w * w;
+                    const ch = cw * 0.28;
+                    ctx.beginPath();
+                    ctx.ellipse(cx, cy, cw * 0.45, ch * 0.65, 0, 0, Math.PI * 2);
+                    ctx.ellipse(cx - cw * 0.24, cy + ch * 0.15, cw * 0.3, ch * 0.48, 0, 0, Math.PI * 2);
+                    ctx.ellipse(cx + cw * 0.25, cy + ch * 0.16, cw * 0.28, ch * 0.45, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+
+            // Entfernte Stadt-Silhouette mit Parallax-Versatz
+            const cityShift = -px * 34 * unit;
+            ctx.fillStyle = theme.cityColor;
+            for (const b of layout.cityBuildings) {
+                const bx = b.x * w + cityShift;
+                const bw = b.w * w;
+                const bh = b.h * groundY;
+                ctx.fillRect(bx, groundY - bh, bw + 1, bh);
+
+                if (theme.cityLight) {
+                    ctx.fillStyle = theme.cityLight;
+                    ctx.globalAlpha = state.theme === 'tag' ? 0.35 : 0.42;
+                    for (const win of b.windows) {
+                        ctx.fillRect(bx + win.rx * bw - 1.5, groundY - bh + win.ry * bh - 2, 3, 4);
+                    }
+                    ctx.globalAlpha = 1;
+                    ctx.fillStyle = theme.cityColor;
+                }
+            }
+
+            // Flutlicht-Kegel bei Nacht
+            if (theme.floodlight) {
+                const drawBeamCone = (fx, fy, tx, ty) => {
+                    const g = ctx.createLinearGradient(fx, fy, tx, ty);
+                    g.addColorStop(0, 'rgba(254, 249, 195, 0.16)');
+                    g.addColorStop(1, 'rgba(254, 249, 195, 0)');
+                    ctx.fillStyle = g;
+                    ctx.beginPath();
+                    ctx.moveTo(fx, fy);
+                    ctx.lineTo(tx - w * 0.2, ty);
+                    ctx.lineTo(tx + w * 0.2, ty);
+                    ctx.closePath();
+                    ctx.fill();
+                };
+                drawBeamCone(layout.leftTowerX + 8, layout.craneRailY + 12, w * 0.4, groundY);
+                drawBeamCone(layout.rightTowerX - 8, layout.craneRailY + 12, w * 0.6, groundY);
+            }
+
+            // Boden / Fundament
+            ctx.fillStyle = theme.groundTop;
+            ctx.fillRect(0, groundY, w, 10);
+            ctx.fillStyle = theme.groundBody;
+            ctx.fillRect(0, groundY + 10, w, h - groundY);
+
+            // Dezenter Boden-Verlauf im Live-Hintergrund-Modus, damit App-Labels sauber lesbar bleiben
+            if ((state.wallpaperMode || state.wallpaperPreview) && state.theme !== 'amoled') {
+                const botScrim = ctx.createLinearGradient(0, groundY + 6, 0, h);
+                botScrim.addColorStop(0, 'rgba(2, 6, 23, 0.08)');
+                botScrim.addColorStop(1, 'rgba(2, 6, 23, 0.65)');
+                ctx.fillStyle = botScrim;
+                ctx.fillRect(0, groundY + 6, w, h - groundY);
+
+                const topScrim = ctx.createLinearGradient(0, 0, 0, Math.min(90, h * 0.14));
+                topScrim.addColorStop(0, 'rgba(2, 6, 23, 0.48)');
+                topScrim.addColorStop(1, 'rgba(2, 6, 23, 0)');
+                ctx.fillStyle = topScrim;
+                ctx.fillRect(0, 0, w, Math.min(90, h * 0.14));
+            }
+
+            // Gelb-schwarze Sicherheitskante am Boden
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, groundY, w, 6);
+            ctx.clip();
+            ctx.fillStyle = state.theme === 'amoled' ? '#713f12' : '#facc15';
+            ctx.fillRect(0, groundY, w, 6);
+            ctx.fillStyle = '#09090b';
+            for (let sx = -16; sx < w + 24; sx += 24) {
+                ctx.beginPath();
+                ctx.moveTo(sx, groundY + 6);
+                ctx.lineTo(sx + 10, groundY + 6);
+                ctx.lineTo(sx + 16, groundY);
+                ctx.lineTo(sx + 6, groundY);
+                ctx.closePath();
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+
+        function drawSiteStructure(theme) {
+            const { leftTowerX, rightTowerX, craneRailY, groundY, upperFloorY, isPortrait } = layout;
+
+            // Bau-Container ("Bauleitung")
+            const hx = layout.hutX;
+            const hw = layout.hutW;
+            const hh = layout.hutH;
+            const hy = groundY - hh;
+            ctx.fillStyle = state.theme === 'amoled' ? '#171717' : '#334155';
+            ctx.strokeStyle = state.theme === 'amoled' ? '#262626' : '#0f172a';
+            ctx.lineWidth = 1.5;
+            ctx.fillRect(hx, hy, hw, hh);
+            ctx.strokeRect(hx, hy, hw, hh);
+            ctx.fillStyle = theme.floodlight || state.theme === 'amoled' ? 'rgba(254, 240, 138, 0.72)' : '#bae6fd';
+            ctx.fillRect(hx + hw * 0.2, hy + hh * 0.28, hw * 0.6, hh * 0.3);
+            ctx.strokeStyle = '#1e293b';
+            ctx.strokeRect(hx + hw * 0.2, hy + hh * 0.28, hw * 0.6, hh * 0.3);
+            ctx.fillStyle = state.theme === 'amoled' ? '#78350f' : '#facc15';
+            ctx.fillRect(hx, hy, hw, 5);
+
+            // Kranschiene + Gittertürme links und rechts
+            ctx.strokeStyle = theme.scaffold;
+            ctx.lineWidth = 3;
+            const drawTower = (tx) => {
+                ctx.beginPath();
+                ctx.moveTo(tx - 6, craneRailY);
+                ctx.lineTo(tx - 6, groundY);
+                ctx.moveTo(tx + 6, craneRailY);
+                ctx.lineTo(tx + 6, groundY);
+                ctx.stroke();
+
+                ctx.lineWidth = 1.6;
+                for (let y = craneRailY; y < groundY - 12; y += 22) {
+                    ctx.beginPath();
+                    ctx.moveTo(tx - 6, y);
+                    ctx.lineTo(tx + 6, y + 22);
+                    ctx.moveTo(tx + 6, y);
+                    ctx.lineTo(tx - 6, y + 22);
+                    ctx.stroke();
+                }
+                ctx.lineWidth = 3;
+            };
+            drawTower(leftTowerX);
+            drawTower(rightTowerX);
+
+            ctx.fillStyle = theme.craneDark;
+            ctx.fillRect(leftTowerX - 10, craneRailY - 7, (rightTowerX - leftTowerX) + 20, 10);
+            ctx.strokeStyle = theme.craneMain;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(leftTowerX - 10, craneRailY - 7, (rightTowerX - leftTowerX) + 20, 10);
+            ctx.beginPath();
+            for (let x = leftTowerX; x < rightTowerX - 14; x += 22) {
+                ctx.moveTo(x, craneRailY - 7);
+                ctx.lineTo(x + 11, craneRailY + 3);
+                ctx.lineTo(x + 22, craneRailY - 7);
+            }
+            ctx.stroke();
+
+            if (isPortrait) {
+                ctx.fillStyle = theme.scaffoldDark;
+                ctx.fillRect(leftTowerX, upperFloorY, rightTowerX - leftTowerX, 8);
+                ctx.strokeStyle = theme.scaffold;
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(leftTowerX, upperFloorY, rightTowerX - leftTowerX, 8);
+            }
+
+            for (const d of layout.digits) {
+                ctx.strokeStyle = theme.scaffold;
+                ctx.lineWidth = 1.8;
+                ctx.globalAlpha = state.theme === 'amoled' ? 0.35 : 0.48;
+                ctx.strokeRect(d.x - 6, d.y - 6, d.w + 12, d.h + 12);
+                ctx.beginPath();
+                ctx.moveTo(d.x - 6, d.y + d.h / 2);
+                ctx.lineTo(d.x + d.w + 6, d.y + d.h / 2);
+                ctx.stroke();
+                ctx.globalAlpha = 1;
+
+                const lx = d.ladderX;
+                const lTop = d.y + 8;
+                const lBot = d.floorY;
+                ctx.strokeStyle = state.theme === 'amoled' ? '#404040' : '#94a3b8';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(lx - 4, lTop);
+                ctx.lineTo(lx - 4, lBot);
+                ctx.moveTo(lx + 4, lTop);
+                ctx.lineTo(lx + 4, lBot);
+                for (let ry = lTop + 10; ry < lBot; ry += 12) {
+                    ctx.moveTo(lx - 4, ry);
+                    ctx.lineTo(lx + 4, ry);
+                }
+                ctx.stroke();
+            }
+        }
+
+        function drawSupplyAndRecycle() {
+            const s = layout.workerScale;
+            const gy = layout.groundY;
+
+            const sx = layout.supplyX;
+            for (let i = 0; i < 4; i++) {
+                drawBeam(sx, gy - 5 - i * 8 * s, 32 * s, 7 * s, true, THEMES[state.theme], 0, false);
+            }
+            ctx.font = `700 ${Math.max(9, Math.round(10 * s))}px "Chakra Petch", sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillStyle = state.theme === 'tag' ? '#0f172a' : '#facc15';
+            ctx.fillText('NEU', sx, gy - 42 * s);
+
+            const rx = layout.recycleX;
+            ctx.save();
+            ctx.translate(rx, gy - 6);
+            ctx.rotate(-0.14);
+            drawBeam(0, 0, 28 * s, 6.5 * s, true, THEMES[state.theme], 0, true);
+            ctx.rotate(0.28);
+            drawBeam(2, -7 * s, 26 * s, 6.5 * s, true, THEMES[state.theme], 0, true);
+            ctx.restore();
+            ctx.fillStyle = state.theme === 'tag' ? '#334155' : '#94a3b8';
+            ctx.fillText('ALT', rx, gy - 32 * s);
+        }
+
+        function drawColonAndAmPm(theme) {
+            const { colonX, colonY, digitH, isPortrait } = layout;
+            const sec = new Date().getSeconds();
+            const pulse = sec % 2 === 0 ? 1 : 0.32;
+            const r = Math.max(4, Math.min(10, layout.segThick * 0.42));
+
+            if (!isPortrait) {
+                const offset = digitH * 0.22;
+                ctx.save();
+                ctx.globalAlpha = pulse;
+                if (theme.beamGlow) {
+                    ctx.shadowColor = theme.beamFill;
+                    ctx.shadowBlur = 14;
+                }
+                ctx.fillStyle = theme.beamFill;
+                ctx.beginPath();
+                ctx.arc(colonX, colonY - offset, r, 0, Math.PI * 2);
+                ctx.arc(colonX, colonY + offset, r, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            } else {
+                ctx.save();
+                ctx.globalAlpha = pulse;
+                ctx.fillStyle = theme.beamFill;
+                ctx.beginPath();
+                ctx.arc(colonX - r * 2.2, colonY, r * 0.85, 0, Math.PI * 2);
+                ctx.arc(colonX + r * 2.2, colonY, r * 0.85, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+
+            if (!state.use24h && state.lastAmPm && layout.digits[3]) {
+                const d3 = layout.digits[3];
+                ctx.font = `700 ${Math.max(11, Math.round(14 * layout.unit))}px "Chakra Petch", sans-serif`;
+                ctx.textAlign = 'left';
+                ctx.fillStyle = theme.beamFill;
+                ctx.fillText(state.lastAmPm, d3.x + d3.w + 14, d3.y + d3.h - 4);
+            }
+        }
+
+        /* =========================================================================
+         * 10. Zeichnen: Stahlträger, Ziffern, Laufkran, Stapler, Schubkarren & Arbeiter
+         * ========================================================================= */
+        function drawRoundedRect(x, y, w, h, r) {
+            const rr = Math.min(r, w / 2, h / 2);
+            ctx.beginPath();
+            ctx.moveTo(x + rr, y);
+            ctx.arcTo(x + w, y, x + w, y + h, rr);
+            ctx.arcTo(x + w, y + h, x, y + h, rr);
+            ctx.arcTo(x, y + h, x, y, rr);
+            ctx.arcTo(x, y, x + w, y, rr);
+            ctx.closePath();
+        }
+
+        function drawBeam(cx, cy, len, thick, horiz, theme, flash = 0, oldRust = false) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            if (!horiz) ctx.rotate(Math.PI / 2);
+
+            const hw = len / 2;
+            const hh = thick / 2;
+
+            if (!oldRust && theme.beamGlow) {
+                ctx.shadowColor = flash > 0.1 ? '#ffffff' : theme.beamFill;
+                ctx.shadowBlur = flash > 0.1 ? 18 : 11;
+            }
+
+            const g = ctx.createLinearGradient(0, -hh, 0, hh);
+            if (oldRust) {
+                g.addColorStop(0, '#94a3b8');
+                g.addColorStop(0.5, '#64748b');
+                g.addColorStop(1, '#334155');
+            } else if (flash > 0.25) {
+                g.addColorStop(0, '#ffffff');
+                g.addColorStop(1, theme.beamHighlight);
+            } else {
+                g.addColorStop(0, theme.beamHighlight);
+                g.addColorStop(0.45, theme.beamFill);
+                g.addColorStop(1, theme.beamShade);
+            }
+
+            drawRoundedRect(-hw, -hh, len, thick, Math.min(4.5, hh * 0.6));
+            ctx.fillStyle = g;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = oldRust ? '#1e293b' : theme.beamEdge;
+            ctx.stroke();
+
+            ctx.fillStyle = 'rgba(0,0,0,0.16)';
+            ctx.fillRect(-hw + 4, -hh * 0.25, Math.max(0, len - 8), hh * 0.5);
+
+            ctx.fillStyle = oldRust ? '#475569' : theme.beamEdge;
+            const rOffset = Math.max(4, len * 0.38);
+            ctx.beginPath();
+            ctx.arc(-rOffset, 0, Math.max(1.2, thick * 0.11), 0, Math.PI * 2);
+            ctx.arc(rOffset, 0, Math.max(1.2, thick * 0.11), 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        function drawDigits(theme) {
+            for (let di = 0; di < 4; di++) {
+                const d = layout.digits[di];
+                if (!d) continue;
+                for (let si = 0; si < 7; si++) {
+                    const s = d.segs[si];
+                    const st = digitState[di][si];
+                    if (st.active) {
+                        drawBeam(s.x, s.y, s.len, s.thick, s.horiz, theme, st.flash, false);
+                    } else {
+                        ctx.save();
+                        ctx.translate(s.x, s.y);
+                        if (!s.horiz) ctx.rotate(Math.PI / 2);
+                        drawRoundedRect(-s.len / 2, -s.thick / 2, s.len, s.thick, 4);
+                        ctx.fillStyle = theme.slotBg;
+                        ctx.fill();
+                        ctx.strokeStyle = theme.slotBorder;
+                        ctx.lineWidth = 1;
+                        ctx.setLineDash([4, 4]);
+                        ctx.stroke();
+                        ctx.restore();
+                    }
+                }
+            }
+        }
+
+        function drawCrane(theme) {
+            const c = crane;
+            const s = layout.unit;
+            const railY = layout.craneRailY;
+
+            ctx.fillStyle = theme.craneMain;
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 1.5;
+            ctx.fillRect(c.x - 16 * s, railY - 12 * s, 32 * s, 14 * s);
+            ctx.strokeRect(c.x - 16 * s, railY - 12 * s, 32 * s, 14 * s);
+
+            const blink = Math.sin(state.globalTime * 7) > 0;
+            ctx.fillStyle = blink ? '#fb923c' : '#7c2d12';
+            ctx.beginPath();
+            ctx.arc(c.x, railY - 15 * s, 3.2 * s, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = state.theme === 'tag' ? '#1e293b' : '#cbd5e1';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(c.x, railY + 2 * s);
+            ctx.lineTo(c.x, c.hookY - 5);
+            ctx.stroke();
+
+            ctx.fillStyle = '#facc15';
+            ctx.fillRect(c.x - 6 * s, c.hookY - 8 * s, 12 * s, 7 * s);
+            ctx.strokeStyle = '#0f172a';
+            ctx.strokeRect(c.x - 6 * s, c.hookY - 8 * s, 12 * s, 7 * s);
+
+            if (c.carrying) {
+                drawBeam(c.x, c.hookY + 2, 34 * layout.workerScale, 9 * layout.workerScale, true, theme, 0, false);
+            }
+        }
+
+        function drawForklift(theme) {
+            const f = forklift;
+            const s = layout.workerScale;
+
+            ctx.save();
+            ctx.translate(f.x, f.y);
+            ctx.scale(f.facing, 1);
+
+            if (theme.headlamps) {
+                const hg = ctx.createLinearGradient(16 * s, -16 * s, 76 * s, -6 * s);
+                hg.addColorStop(0, 'rgba(254, 249, 195, 0.34)');
+                hg.addColorStop(1, 'rgba(254, 249, 195, 0)');
+                ctx.fillStyle = hg;
+                ctx.beginPath();
+                ctx.moveTo(14 * s, -18 * s);
+                ctx.lineTo(80 * s, -34 * s);
+                ctx.lineTo(80 * s, 2 * s);
+                ctx.lineTo(14 * s, -12 * s);
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            const mastH = Math.max(26 * s, f.forkLift + 22 * s);
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(14 * s, -mastH - 4 * s, 4.5 * s, mastH);
+
+            const forkY = -8 * s - f.forkLift;
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillRect(18 * s, forkY, 18 * s, 3 * s);
+            ctx.fillRect(15 * s, forkY - 8 * s, 4 * s, 11 * s);
+
+            if (f.carrying) {
+                drawBeam(28 * s, forkY - 4 * s, 28 * s, 8 * s, true, theme, 0, false);
+            }
+
+            ctx.fillStyle = '#1e3a8a';
+            ctx.fillRect(-6 * s, -22 * s, 9 * s, 10 * s);
+            ctx.fillStyle = '#f1c27d';
+            ctx.beginPath();
+            ctx.arc(-1.5 * s, -25.5 * s, 4 * s, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#facc15';
+            ctx.beginPath();
+            ctx.arc(-1.5 * s, -27 * s, 4.5 * s, Math.PI, 0);
+            ctx.fill();
+
+            ctx.fillStyle = '#f97316';
+            ctx.strokeStyle = '#431407';
+            ctx.lineWidth = 1.4;
+            drawRoundedRect(-17 * s, -17 * s, 32 * s, 12 * s, 3 * s);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.strokeStyle = '#18181b';
+            ctx.lineWidth = 2.2 * s;
+            ctx.beginPath();
+            ctx.moveTo(-12 * s, -17 * s);
+            ctx.lineTo(-9 * s, -34 * s);
+            ctx.lineTo(7 * s, -34 * s);
+            ctx.lineTo(11 * s, -17 * s);
+            ctx.stroke();
+
+            const beaconOn = Math.sin(state.globalTime * 9) > 0 || f.honkTimer > 0;
+            ctx.fillStyle = beaconOn ? '#facc15' : '#b45309';
+            ctx.beginPath();
+            ctx.arc(-1 * s, -36.5 * s, 3 * s, 0, Math.PI * 2);
+            ctx.fill();
+
+            const drawWheel = (wx, r) => {
+                ctx.save();
+                ctx.translate(wx, -r + 0.5);
+                ctx.rotate(f.wheelRot);
+                ctx.fillStyle = '#0f172a';
+                ctx.beginPath();
+                ctx.arc(0, 0, r, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#facc15';
+                ctx.beginPath();
+                ctx.arc(0, 0, r * 0.45, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#0f172a';
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.moveTo(-r * 0.45, 0);
+                ctx.lineTo(r * 0.45, 0);
+                ctx.stroke();
+                ctx.restore();
+            };
+            drawWheel(-11 * s, 5.2 * s);
+            drawWheel(8 * s, 6.2 * s);
+
+            ctx.restore();
+        }
+
+        function drawWheelbarrow(bw, theme) {
+            const s = layout.workerScale;
+            const wy = bw.y + bw.workerOffsetY;
+            const wx = bw.x - bw.facing * 16 * s;
+            drawMiniPerson(wx, wy, bw.facing, bw.walkPhase, {
+                helmet: bw.helmet,
+                vest: bw.vest,
+                shirt: '#1e293b',
+                pants: '#334155',
+                skin: bw.skin
+            }, bw.carrying && bw.workerOffsetY < -4, 0, bw.workerOffsetY < -4 ? 'welder' : 'push', theme);
+
+            ctx.save();
+            ctx.translate(bw.x, bw.y);
+            ctx.scale(bw.facing, 1);
+
+            ctx.save();
+            ctx.translate(9 * s, -5 * s);
+            ctx.rotate(bw.tipAngle);
+            ctx.translate(-9 * s, 5 * s);
+
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 2 * s;
+            ctx.beginPath();
+            ctx.moveTo(-14 * s, -12 * s);
+            ctx.lineTo(9 * s, -5 * s);
+            ctx.moveTo(-6 * s, -9 * s);
+            ctx.lineTo(-6 * s, 0);
+            ctx.stroke();
+
+            ctx.fillStyle = bw.color;
+            ctx.strokeStyle = bw.dark;
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(-9 * s, -16 * s);
+            ctx.lineTo(11 * s, -14 * s);
+            ctx.lineTo(7 * s, -6 * s);
+            ctx.lineTo(-6 * s, -7 * s);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            if (bw.carrying && bw.workerOffsetY >= -4) {
+                drawBeam(1 * s, -16 * s, 26 * s, 7.5 * s, true, theme, 0, false);
+            }
+            ctx.restore();
+
+            ctx.save();
+            ctx.translate(9 * s, -4.5 * s);
+            ctx.rotate(bw.wheelRot);
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.arc(0, 0, 4.5 * s, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#e2e8f0';
+            ctx.beginPath();
+            ctx.arc(0, 0, 2 * s, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            ctx.restore();
+        }
+
+        function drawMiniPerson(x, y, facing, walkPhase, outfit, carrying, waveTimer, tool, theme) {
+            const s = layout.workerScale;
+            const swing = Math.sin(walkPhase) * 4.5 * s;
+
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.scale(facing, 1);
+
+            ctx.strokeStyle = outfit.pants;
+            ctx.lineWidth = 3.2 * s;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(-1.5 * s, -10 * s);
+            ctx.lineTo(-1.5 * s + swing * 0.65, -1.5 * s);
+            ctx.moveTo(1.5 * s, -10 * s);
+            ctx.lineTo(1.5 * s - swing * 0.65, -1.5 * s);
+            ctx.stroke();
+
+            ctx.fillStyle = outfit.vest;
+            drawRoundedRect(-5 * s, -21 * s, 10 * s, 12 * s, 2.5 * s);
+            ctx.fill();
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillRect(-5 * s, -14 * s, 10 * s, 2 * s);
+
+            ctx.strokeStyle = outfit.shirt;
+            ctx.lineWidth = 2.8 * s;
+            ctx.beginPath();
+            if (waveTimer > 0) {
+                const wave = Math.sin(state.globalTime * 18) * 4 * s;
+                ctx.moveTo(3 * s, -19 * s);
+                ctx.lineTo(8 * s + wave, -30 * s);
+            } else if (carrying) {
+                ctx.moveTo(3 * s, -18 * s);
+                ctx.lineTo(5 * s, -29 * s);
+                ctx.moveTo(-3 * s, -18 * s);
+                ctx.lineTo(-5 * s, -29 * s);
+            } else if (tool === 'push') {
+                ctx.moveTo(3 * s, -18 * s);
+                ctx.lineTo(11 * s, -13 * s);
+            } else {
+                ctx.moveTo(3 * s, -18 * s);
+                ctx.lineTo(5 * s - swing * 0.5, -11 * s);
+            }
+            ctx.stroke();
+
+            ctx.fillStyle = outfit.skin;
+            ctx.beginPath();
+            ctx.arc(0, -25.5 * s, 4.8 * s, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.arc(2.1 * s, -26 * s, 0.9 * s, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = outfit.helmet;
+            ctx.beginPath();
+            ctx.arc(0, -26.8 * s, 5.4 * s, Math.PI, 0);
+            ctx.fill();
+            ctx.fillRect(-6 * s, -27.2 * s, 12.8 * s, 1.8 * s);
+
+            if (theme.headlamps) {
+                ctx.fillStyle = '#fef08a';
+                ctx.beginPath();
+                ctx.arc(4.8 * s, -28.2 * s, 1.5 * s, 0, Math.PI * 2);
+                ctx.fill();
+                const lg = ctx.createLinearGradient(5 * s, -28 * s, 28 * s, -24 * s);
+                lg.addColorStop(0, 'rgba(254, 249, 195, 0.25)');
+                lg.addColorStop(1, 'rgba(254, 249, 195, 0)');
+                ctx.fillStyle = lg;
+                ctx.beginPath();
+                ctx.moveTo(5 * s, -28 * s);
+                ctx.lineTo(28 * s, -36 * s);
+                ctx.lineTo(28 * s, -16 * s);
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            if (carrying) {
+                drawBeam(0, -32 * s, 24 * s, 7 * s, true, theme, 0, false);
+            }
+
+            ctx.restore();
+        }
+
+        function drawWorker(wk, theme) {
+            drawMiniPerson(
+                wk.x, wk.y, wk.facing, wk.walkPhase, wk.outfit,
+                wk.carrying, wk.waveTimer, wk.state === 'work' ? wk.tool : 'idle', theme
+            );
+        }
+
+        /* =========================================================================
+         * 11. Haupt-Schleife (mit Pause-Steuerung & 30-FPS-Energiesparmodus)
+         * ========================================================================= */
+        function updateClockCheck() {
+            const nowEff = new Date(Date.now() + state.demoOffsetMinutes * 60000);
+            const secs = nowEff.getSeconds();
+
+            if (!state.wallpaperMode && secs !== state.lastSecShown) {
+                state.lastSecShown = secs;
+                const sText = document.getElementById('secondsText');
+                const sBar = document.getElementById('secondsBar');
+                if (sText) sText.textContent = ':' + String(secs).padStart(2, '0');
+                if (sBar) sBar.style.width = ((secs / 60) * 100).toFixed(1) + '%';
+            }
+
+            if (state.wallpaperPreview) {
+                const hh = String(nowEff.getHours()).padStart(2, '0');
+                const mm = String(nowEff.getMinutes()).padStart(2, '0');
+                const mt = hh + ':' + mm;
+                if (mt !== state.lastMockTimeStr) {
+                    state.lastMockTimeStr = mt;
+                    const mockEl = document.getElementById('mockStatusTime');
+                    if (mockEl) mockEl.textContent = mt;
+                }
+            }
+
+            if (!state.wallpaperMode) {
+                const dateStr = nowEff.toLocaleDateString('de-DE', {
+                    weekday: 'short', day: '2-digit', month: 'short', year: 'numeric'
+                });
+                if (dateStr !== state.lastDateStr) {
+                    state.lastDateStr = dateStr;
+                    const dEl = document.getElementById('dateDisplay');
+                    if (dEl) dEl.textContent = dateStr;
+                }
+
+                const demoBadge = document.getElementById('demoBadge');
+                const liveResetBtn = document.getElementById('liveResetBtn');
+                if (demoBadge) demoBadge.classList.toggle('hidden', !state.isDemo);
+                if (liveResetBtn) liveResetBtn.classList.toggle('hidden', !state.isDemo);
+            }
+
+            let buildDate = nowEff;
+            if (state.leadBuild && !state.isDemo) {
+                const leadSec = state.speed === 'fast' ? 6 : 12;
+                buildDate = new Date(nowEff.getTime() + leadSec * 1000);
+            }
+            const targetKey = getFormattedTimeParts(buildDate);
+
+            if (targetKey !== state.lastTargetKey) {
+                scheduleBuildTo(targetKey, false, false);
+            } else {
+                reconcileSegments();
+            }
+        }
+
+        function showToast(msg, durationMs = 2600) {
+            if (state.wallpaperMode) return;
+            const el = document.getElementById('toast');
+            if (!el) return;
+            el.textContent = msg;
+            el.classList.remove('hidden');
+            el.classList.remove('toast-anim');
+            void el.offsetWidth;
+            el.classList.add('toast-anim');
+            if (state.toastTimer) clearTimeout(state.toastTimer);
+            state.toastTimer = setTimeout(() => {
+                el.classList.add('hidden');
+            }, durationMs);
+        }
+
+        let lastFrameTs = 0;
+        let lastDrawTs = 0;
+        let rafId = null;
+
+        function animateLoop(ts) {
+            if (state.paused) {
+                rafId = null;
+                return;
+            }
+            rafId = requestAnimationFrame(animateLoop);
+
+            // Energiesparmodus: ca. 30 FPS statt 60/120 FPS (halbiert Akkuverbrauch auf Samsung-Displays!)
+            if (state.batterySaver && lastDrawTs && (ts - lastDrawTs) < 31) {
+                return;
+            }
+            lastDrawTs = ts;
+
+            try {
+                if (!lastFrameTs) lastFrameTs = ts;
+                const dt = Math.min(0.05, Math.max(0.001, (ts - lastFrameTs) / 1000));
+                lastFrameTs = ts;
+                state.globalTime += dt;
+
+                // Sanftes Nachführen des Parallax-Werts beim Startseiten-Wischen
+                state.parallaxX += (state.targetParallaxX - state.parallaxX) * Math.min(1, dt * 6);
+
+                for (let di = 0; di < 4; di++) {
+                    for (let si = 0; si < 7; si++) {
+                        if (digitState[di][si].flash > 0) {
+                            digitState[di][si].flash = Math.max(0, digitState[di][si].flash - dt * 2.2);
+                        }
+                    }
+                }
+
+                updateClockCheck();
+                const spd = getSpeedMultiplier();
+                assignJobs();
+                updateCrane(dt, spd);
+                updateForklift(dt, spd);
+                updateWheelbarrows(dt, spd);
+                updateWorkers(dt, spd);
+                updateParticles(dt);
+
+                if (state.hadActiveJobs && jobQueue.length === 0 &&
+                    crane.state === 'idle' && forklift.state === 'idle' &&
+                    wheelbarrows.every(b => b.state === 'idle') &&
+                    workers.every(w => w.state === 'idle')) {
+                    state.hadActiveJobs = false;
+                    SoundFX.playDone();
+                }
+
+                drawFrame();
+            } catch (err) {
+                console.error('Baustellen-Uhr Renderfehler:', err);
+            }
+        }
+
+        function setLoopPaused(paused) {
+            state.paused = !!paused;
+            if (state.paused) {
+                if (rafId !== null) {
+                    cancelAnimationFrame(rafId);
+                    rafId = null;
+                }
+            } else if (rafId === null) {
+                lastFrameTs = 0;
+                lastDrawTs = 0;
+                rafId = requestAnimationFrame(animateLoop);
+            }
+        }
+
+        function drawFrame() {
+            const theme = THEMES[state.theme] || THEMES.nacht;
+            ctx.clearRect(0, 0, layout.w, layout.h);
+
+            drawSkyAndScenery(theme);
+            drawSiteStructure(theme);
+            drawSupplyAndRecycle();
+            drawDigits(theme);
+            drawColonAndAmPm(theme);
+            drawCrane(theme);
+
+            for (const bw of wheelbarrows) {
+                drawWheelbarrow(bw, theme);
+            }
+            drawForklift(theme);
+            for (const wk of workers) {
+                drawWorker(wk, theme);
+            }
+
+            drawParticles(ctx);
+        }
+
+        /* =========================================================================
+         * 12. Interaktion, Live-Wallpaper-Vorschau, UI-Helfer & Android-Bridge
+         * ========================================================================= */
+        function handleSceneTap(cx, cy) {
+            if (Math.hypot(cx - forklift.x, cy - (layout.groundY - 18 * layout.workerScale)) < 42) {
+                forklift.honkTimer = 0.6;
+                SoundFX.playBeep();
+                spawnCheckmark(forklift.x, layout.groundY - 46 * layout.workerScale, 'BEEP!', '#fb923c');
+                return;
+            }
+
+            for (const bw of wheelbarrows) {
+                if (Math.hypot(cx - bw.x, cy - (bw.y - 12 * layout.workerScale)) < 30) {
+                    SoundFX.playSqueak();
+                    spawnDust(bw.x, bw.y - 4, 5, layout.workerScale);
+                    return;
+                }
+            }
+
+            let waved = false;
+            for (const wk of workers) {
+                if (Math.hypot(cx - wk.x, cy - (wk.y - 16 * layout.workerScale)) < 38) {
+                    wk.triggerWave();
+                    waved = true;
+                    SoundFX.playClink();
+                    break;
+                }
+            }
+            if (!waved) {
+                spawnSparks(cx, cy, 8, '#facc15');
+            }
+        }
+
+        function updateThemeUI() {
+            const theme = THEMES[state.theme] || THEMES.nacht;
+            document.body.style.backgroundColor = theme.metaColor;
+            const meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', theme.metaColor);
+
+            const label = document.getElementById('themeLabel');
+            if (label) label.textContent = theme.name;
+
+            const icon = document.getElementById('themeIcon');
+            if (icon) {
+                if (state.theme === 'tag') {
+                    icon.innerHTML = '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+                } else if (state.theme === 'amoled') {
+                    icon.innerHTML = '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3a9 9 0 0 0 0 18Z"/></svg>';
+                } else {
+                    icon.innerHTML = '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+                }
+            }
+        }
+
+        function updateSoundUI() {
+            const btn = document.getElementById('soundBtn');
+            const icon = document.getElementById('soundIcon');
+            if (btn) {
+                btn.classList.toggle('text-amber-300', SoundFX.enabled);
+                btn.classList.toggle('border-amber-400/50', SoundFX.enabled);
+                btn.classList.toggle('text-slate-300', !SoundFX.enabled);
+            }
+            if (icon) {
+                if (SoundFX.enabled) {
+                    icon.innerHTML = '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+                } else {
+                    icon.innerHTML = '<svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';
+                }
+            }
+        }
+
+        function updateShiftUI() {
+            const info = SHIFT_INFO[state.currentShift] || SHIFT_INFO.mix;
+            const btn = document.getElementById('shiftPillBtn');
+            const label = document.getElementById('shiftLabel');
+            const icon = document.getElementById('shiftIcon');
+            if (label) label.textContent = info.label;
+            if (btn) {
+                btn.classList.remove('text-amber-300', 'text-orange-300', 'text-lime-300');
+                btn.classList.add(info.color);
+            }
+            if (icon) {
+                if (state.currentShift === 'stapler') {
+                    icon.innerHTML = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h10l-1-6H6l-2 6Z"/><path d="M16 5v12h4"/><circle cx="7" cy="18" r="2"/><circle cx="13" cy="18" r="2"/></svg>';
+                } else if (state.currentShift === 'schubkarre') {
+                    icon.innerHTML = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l4 6h9l4-6H3Z"/><path d="M7 16l-2 4"/><path d="M17 16l2 2"/><circle cx="18" cy="19" r="2"/></svg>';
+                } else {
+                    icon.innerHTML = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>';
+                }
+            }
+        }
+
+        function updateWallpaperUI() {
+            const buttons = document.querySelectorAll('.wp-pos-btn');
+            buttons.forEach(btn => {
+                const active = btn.getAttribute('data-wp-pos') === state.wallpaperOffset;
+                btn.classList.toggle('bg-amber-400', active);
+                btn.classList.toggle('text-slate-950', active);
+                btn.classList.toggle('text-slate-300', !active);
+            });
+            const mockGrid = document.getElementById('mockIconsGrid');
+            if (mockGrid) mockGrid.classList.toggle('opacity-0', !state.showMockIcons);
+            const iconsBtn = document.getElementById('wpMockIconsBtn');
+            if (iconsBtn) {
+                iconsBtn.classList.toggle('border-amber-400/60', state.showMockIcons);
+                iconsBtn.classList.toggle('text-amber-300', state.showMockIcons);
+            }
+        }
+
+        function setWallpaperPreview(active) {
+            if (state.wallpaperMode) return;
+            state.wallpaperPreview = !!active;
+            const overlay = document.getElementById('wallpaperMockOverlay');
+            const topHud = document.getElementById('topHud');
+            const bottomHud = document.getElementById('bottomHud');
+            const zenHint = document.getElementById('zenHint');
+            const modal = document.getElementById('settingsModal');
+
+            if (modal && active) modal.classList.add('hidden');
+            if (overlay) overlay.classList.toggle('hidden', !active);
+            if (topHud) topHud.classList.toggle('hud-hidden', active || state.zenMode);
+            if (bottomHud) bottomHud.classList.toggle('hud-hidden', active || state.zenMode);
+            if (zenHint && active) zenHint.classList.add('hidden');
+
+            if (active) {
+                if (state.autoHideTimer) {
+                    clearTimeout(state.autoHideTimer);
+                    state.autoHideTimer = null;
+                }
+                updateClockCheck();
+            } else {
+                state.targetParallaxX = 0;
+                resetAutoHideTimer();
+            }
+            updateWallpaperUI();
+            resizeCanvas();
+        }
+
+        function resetAutoHideTimer() {
+            if (state.autoHideTimer) {
+                clearTimeout(state.autoHideTimer);
+                state.autoHideTimer = null;
+            }
+            if (state.wallpaperMode || state.wallpaperPreview) return;
+            const modal = document.getElementById('settingsModal');
+            const modalOpen = modal && !modal.classList.contains('hidden');
+            if (!state.autoHideHud || state.zenMode || modalOpen) return;
+            state.autoHideTimer = setTimeout(() => {
+                setZenMode(true, true);
+            }, 6000);
+        }
+
+        function setZenMode(active, showHint = true) {
+            if (state.wallpaperMode) return;
+            state.zenMode = !!active;
+            state.zenEnteredAt = Date.now();
+            const topHud = document.getElementById('topHud');
+            const bottomHud = document.getElementById('bottomHud');
+            const zenHint = document.getElementById('zenHint');
+            if (topHud) topHud.classList.toggle('hud-hidden', state.zenMode || state.wallpaperPreview);
+            if (bottomHud) bottomHud.classList.toggle('hud-hidden', state.zenMode || state.wallpaperPreview);
+
+            if (state.zenHintTimer) {
+                clearTimeout(state.zenHintTimer);
+                state.zenHintTimer = null;
+            }
+            if (zenHint) {
+                if (state.zenMode && showHint && !state.wallpaperPreview) {
+                    zenHint.classList.remove('hidden');
+                    requestAnimationFrame(() => {
+                        zenHint.style.opacity = '1';
+                    });
+                    state.zenHintTimer = setTimeout(() => {
+                        zenHint.style.opacity = '0';
+                        setTimeout(() => {
+                            if (state.zenMode) zenHint.classList.add('hidden');
+                        }, 480);
+                    }, 1800);
+                } else {
+                    zenHint.style.opacity = '0';
+                    zenHint.classList.add('hidden');
+                }
+            }
+
+            if (state.zenMode) {
+                if (state.autoHideTimer) {
+                    clearTimeout(state.autoHideTimer);
+                    state.autoHideTimer = null;
+                }
+            } else {
+                resetAutoHideTimer();
+            }
+        }
+
+        function getFullscreenElement() {
+            return document.fullscreenElement || document.webkitFullscreenElement || null;
+        }
+
+        function updateFullscreenUI() {
+            const isFs = !!getFullscreenElement();
+            const fsLabel = document.getElementById('fsLabel');
+            const fsIcon = document.getElementById('fsIcon');
+            if (fsLabel) fsLabel.textContent = isFs ? 'Beenden' : 'Vollbild';
+            if (fsIcon) {
+                if (isFs) {
+                    fsIcon.innerHTML = '<path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/>';
+                } else {
+                    fsIcon.innerHTML = '<path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>';
+                }
+            }
+        }
+
+        async function toggleFullscreen() {
+            const el = document.documentElement;
+            const reqFs = el.requestFullscreen || el.webkitRequestFullscreen;
+            const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
+
+            try {
+                if (!getFullscreenElement()) {
+                    if (!reqFs || (document.fullscreenEnabled === false && document.webkitFullscreenEnabled === false)) {
+                        throw new Error('fullscreen_blocked');
+                    }
+                    await reqFs.call(el);
+                    updateFullscreenUI();
+                } else if (exitFs) {
+                    await exitFs.call(document);
+                    updateFullscreenUI();
+                }
+            } catch (e) {
+                setZenMode(true, false);
+                showToast('System-Vollbild hier gesperrt — Nur-Uhr-Modus aktiv! Auf Samsung über „Zum Startbildschirm“ klappt echtes Vollbild.', 3800);
+            }
+        }
+
+        function updateWakeUI() {
+            const btn = document.getElementById('wakeBtn');
+            if (!btn) return;
+            if (state.wakeWanted) {
+                btn.classList.add('border-amber-400/60', 'text-amber-300');
+                btn.classList.remove('text-slate-300');
+            } else {
+                btn.classList.remove('border-amber-400/60', 'text-amber-300');
+                btn.classList.add('text-slate-300');
+            }
+        }
+
+        async function requestWakeLock() {
+            try {
+                if ('wakeLock' in navigator) {
+                    state.wakeLock = await navigator.wakeLock.request('screen');
+                    state.wakeLock.addEventListener('release', () => {
+                        if (!document.hidden && state.wakeWanted) {
+                            state.wakeLock = null;
+                        }
+                    });
+                    return true;
+                }
+            } catch (err) {}
+            return false;
+        }
+
+        async function toggleWakeLock() {
+            if (!('wakeLock' in navigator)) {
+                showToast('Wachmodus hier nicht unterstützt (funktioniert in Samsung Internet / APK).');
+                return;
+            }
+            if (state.wakeWanted) {
+                state.wakeWanted = false;
+                if (state.wakeLock) {
+                    try { await state.wakeLock.release(); } catch (e) {}
+                    state.wakeLock = null;
+                }
+                updateWakeUI();
+                showToast('Display-Wachmodus deaktiviert');
+            } else {
+                state.wakeWanted = true;
+                const ok = await requestWakeLock();
+                updateWakeUI();
+                showToast(ok ? 'Display bleibt dauerhaft an!' : 'Wachmodus hier eingeschränkt (nutze Vollbild im Browser/App).');
+            }
+        }
+
+        // Öffentliche Steuer-Brücke für den Android WallpaperService (Kotlin -> JavaScript)
+        window.BauUhrBridge = {
+            setVisible(visible) {
+                setLoopPaused(!visible);
+                if (visible) updateClockCheck();
+            },
+            setTheme(theme) {
+                if (THEME_ORDER.includes(theme)) {
+                    state.theme = theme;
+                    updateThemeUI();
+                }
+            },
+            setShift(shift) {
+                if (SHIFT_ORDER.includes(shift)) {
+                    state.currentShift = shift;
+                    state.shiftIndex = SHIFT_ORDER.indexOf(shift);
+                    updateShiftUI();
+                }
+            },
+            setOffset(pos) {
+                if (WALLPAPER_OFFSETS.includes(pos)) {
+                    state.wallpaperOffset = pos;
+                    updateWallpaperUI();
+                    resizeCanvas();
+                }
+            },
+            setParallax(xOffset) {
+                // Android liefert xOffset zwischen 0.0 (linke Seite) und 1.0 (rechte Seite)
+                const n = Number(xOffset);
+                if (!Number.isNaN(n)) {
+                    state.targetParallaxX = Math.max(-1, Math.min(1, (n - 0.5) * 2));
+                }
+            },
+            setBatterySaver(enabled) {
+                state.batterySaver = !!enabled;
+                resizeCanvas();
+            },
+            set24h(enabled) {
+                state.use24h = !!enabled;
+                updateClockCheck();
+            },
+            setSpeed(speed) {
+                if (speed === 'fast' || speed === 'normal') {
+                    state.speed = speed;
+                }
+            },
+            setAutoRotate(enabled) {
+                state.autoRotateShift = !!enabled;
+            },
+            tap(normX, normY) {
+                const cx = Math.max(0, Math.min(layout.w, Number(normX) * layout.w));
+                const cy = Math.max(0, Math.min(layout.h, Number(normY) * layout.h));
+                handleSceneTap(cx, cy);
+            },
+            forceTimeSync() {
+                updateClockCheck();
+            }
+        };
+
+        function wireEvents() {
+            window.addEventListener('resize', resizeCanvas);
+            document.addEventListener('fullscreenchange', updateFullscreenUI);
+            document.addEventListener('webkitfullscreenchange', updateFullscreenUI);
+
+            document.addEventListener('visibilitychange', async () => {
+                if (document.hidden) {
+                    setLoopPaused(true);
+                } else {
+                    setLoopPaused(false);
+                    updateClockCheck();
+                    if (state.wakeWanted && !state.wakeLock) {
+                        await requestWakeLock();
+                    }
+                }
+            });
+
+            document.getElementById('topHud').addEventListener('pointerdown', resetAutoHideTimer);
+            document.getElementById('bottomHud').addEventListener('pointerdown', resetAutoHideTimer);
+
+            canvas.addEventListener('pointerdown', (e) => {
+                if (state.zenMode && !state.wallpaperMode && !state.wallpaperPreview) {
+                    if (Date.now() - state.zenEnteredAt < 250) return;
+                    setZenMode(false);
+                    return;
+                }
+                resetAutoHideTimer();
+                const rect = canvas.getBoundingClientRect();
+                const cx = e.clientX - rect.left;
+                const cy = e.clientY - rect.top;
+                handleSceneTap(cx, cy);
+            });
+
+            // Dezente Parallax-Vorschau beim Bewegen über den Bildschirm (nur im Vorschau-Modus)
+            window.addEventListener('pointermove', (e) => {
+                if (!state.wallpaperPreview) return;
+                const nx = Math.max(0, Math.min(1, e.clientX / Math.max(1, layout.w)));
+                state.targetParallaxX = (nx - 0.5) * 1.4;
+            });
+
+            document.getElementById('themeBtn').addEventListener('click', () => {
+                const idx = THEME_ORDER.indexOf(state.theme);
+                state.theme = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+                updateThemeUI();
+                savePrefs();
+                showToast(`Design: ${THEMES[state.theme].name}`);
+            });
+
+            document.getElementById('soundBtn').addEventListener('click', () => {
+                const on = SoundFX.toggle();
+                updateSoundUI();
+                showToast(on ? 'Baustellen-Sound aktiviert' : 'Sound stummgeschaltet');
+            });
+
+            document.getElementById('wakeBtn').addEventListener('click', toggleWakeLock);
+
+            document.getElementById('speedBtn').addEventListener('click', () => {
+                state.speed = state.speed === 'normal' ? 'fast' : 'normal';
+                document.getElementById('speedLabel').textContent = state.speed === 'fast' ? 'Schnell' : 'Normal';
+                savePrefs();
+                showToast(`Bautempo: ${state.speed === 'fast' ? 'Schnell (Express-Trupp)' : 'Normal (gemütlich)'}`);
+            });
+
+            document.getElementById('demoStepBtn').addEventListener('click', () => {
+                state.demoOffsetMinutes += 1;
+                state.isDemo = true;
+                updateClockCheck();
+                showToast('Demo: +1 Minute — Baustelle baut um!');
+            });
+
+            document.getElementById('liveResetBtn').addEventListener('click', () => {
+                state.demoOffsetMinutes = 0;
+                state.isDemo = false;
+                updateClockCheck();
+                showToast('Zurück auf echte Uhrzeit.');
+            });
+
+            document.getElementById('fullscreenBtn').addEventListener('click', (e) => {
+                e.stopPropagation();
+                toggleFullscreen();
+            });
+
+            document.getElementById('zenBtn').addEventListener('click', (e) => {
+                e.stopPropagation();
+                setZenMode(true, true);
+            });
+
+            document.getElementById('shiftPillBtn').addEventListener('click', () => {
+                state.shiftIndex = (state.shiftIndex + 1) % SHIFT_ORDER.length;
+                state.currentShift = SHIFT_ORDER[state.shiftIndex];
+                updateShiftUI();
+                showToast(`${SHIFT_INFO[state.currentShift].label}: ${SHIFT_INFO[state.currentShift].desc}`);
+            });
+
+            // Live-Hintergrund-Positionsbuttons (in Einstellungen & Vorschau-Leiste)
+            document.querySelectorAll('.wp-pos-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const pos = btn.getAttribute('data-wp-pos');
+                    if (!WALLPAPER_OFFSETS.includes(pos)) return;
+                    state.wallpaperOffset = pos;
+                    updateWallpaperUI();
+                    savePrefs();
+                    resizeCanvas();
+                });
+            });
+
+            document.getElementById('wpMockIconsBtn').addEventListener('click', () => {
+                state.showMockIcons = !state.showMockIcons;
+                updateWallpaperUI();
+            });
+
+            document.getElementById('wpExitBtn').addEventListener('click', () => {
+                setWallpaperPreview(false);
+            });
+
+            document.getElementById('wallpaperPreviewBtn').addEventListener('click', () => {
+                setWallpaperPreview(true);
+            });
+
+            const modal = document.getElementById('settingsModal');
+            document.getElementById('settingsBtn').addEventListener('click', () => {
+                modal.classList.remove('hidden');
+                if (state.autoHideTimer) clearTimeout(state.autoHideTimer);
+            });
+            document.getElementById('closeModalBtn').addEventListener('click', () => {
+                modal.classList.add('hidden');
+                resetAutoHideTimer();
+            });
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) {
+                    modal.classList.add('hidden');
+                    resetAutoHideTimer();
+                }
+            });
+
+            document.getElementById('optBatterySaver').addEventListener('change', (e) => {
+                state.batterySaver = e.target.checked;
+                savePrefs();
+                resizeCanvas();
+                showToast(state.batterySaver ? 'Energiesparmodus aktiv (~30 FPS)' : 'Volle Bildrate aktiv (60+ FPS)');
+            });
+
+            document.getElementById('opt24h').addEventListener('change', (e) => {
+                state.use24h = e.target.checked;
+                savePrefs();
+                updateClockCheck();
+            });
+            document.getElementById('optLeadBuild').addEventListener('change', (e) => {
+                state.leadBuild = e.target.checked;
+                savePrefs();
+                showToast(state.leadBuild ? 'Vorbau aktiv: Umbau startet kurz vor :00' : 'Umbau startet exakt bei :00');
+            });
+            document.getElementById('optShowSeconds').addEventListener('change', (e) => {
+                state.showSeconds = e.target.checked;
+                document.getElementById('secondsPill').classList.toggle('hidden', !state.showSeconds);
+                savePrefs();
+            });
+            document.getElementById('optAutoRotateShift').addEventListener('change', (e) => {
+                state.autoRotateShift = e.target.checked;
+                savePrefs();
+                showToast(state.autoRotateShift ? 'Automatischer Fahrzeug-Wechsel aktiv' : 'Gewählte Schicht bleibt fest');
+            });
+            document.getElementById('optAutoHideHud').addEventListener('change', (e) => {
+                state.autoHideHud = e.target.checked;
+                savePrefs();
+                if (state.autoHideHud) {
+                    showToast('Menüs blenden sich nach 6 Sek. automatisch aus');
+                } else {
+                    if (state.autoHideTimer) clearTimeout(state.autoHideTimer);
+                    showToast('Menüs bleiben dauerhaft sichtbar');
+                }
+            });
+            document.getElementById('rebuildNowBtn').addEventListener('click', () => {
+                modal.classList.add('hidden');
+                const nowEff = new Date(Date.now() + state.demoOffsetMinutes * 60000);
+                scheduleBuildTo(getFormattedTimeParts(nowEff), true, true);
+                showToast('Kompletter Schicht-Neuaufbau gestartet!');
+                resetAutoHideTimer();
+            });
+        }
+
+        /* =========================================================================
+         * 13. Start-Sequenz nach dem Laden des Fensters
+         * ========================================================================= */
+        let appStarted = false;
+
+        function initApp() {
+            if (appStarted) return;
+            appStarted = true;
+
+            try {
+                loadPrefs();
+                applyUrlParams();
+                if (state.wallpaperMode) {
+                    document.body.classList.add('wallpaper-active');
+                }
+
+                generateScenery();
+                resizeCanvas();
+
+                updateThemeUI();
+                updateSoundUI();
+                updateShiftUI();
+                updateWallpaperUI();
+                document.getElementById('speedLabel').textContent = state.speed === 'fast' ? 'Schnell' : 'Normal';
+                document.getElementById('opt24h').checked = state.use24h;
+                document.getElementById('optLeadBuild').checked = state.leadBuild;
+                document.getElementById('optShowSeconds').checked = state.showSeconds;
+                document.getElementById('optAutoRotateShift').checked = state.autoRotateShift;
+                document.getElementById('optAutoHideHud').checked = state.autoHideHud;
+                document.getElementById('optBatterySaver').checked = state.batterySaver;
+                document.getElementById('secondsPill').classList.toggle('hidden', !state.showSeconds);
+
+                workers.forEach((wk, i) => {
+                    wk.homeX = getIdleSpot(i);
+                    wk.x = wk.homeX;
+                    wk.y = wk.floorY = layout.groundY;
+                });
+                crane.x = layout.w * 0.5;
+                crane.hookY = layout.craneRailY + 26;
+                forklift.x = layout.forkliftParkX;
+                forklift.y = layout.groundY;
+                wheelbarrows.forEach((bw, i) => {
+                    bw.homeX = getBarrowHomeX(i);
+                    bw.floorY = getBarrowFloorY(i);
+                    bw.x = bw.homeX;
+                    bw.y = bw.floorY;
+                });
+
+                const now = new Date();
+                const targetKey = getFormattedTimeParts(now);
+                state.lastTargetKey = targetKey;
+
+                for (let di = 0; di < 4; di++) {
+                    setDigitImmediate(di, targetKey[di]);
+                }
+
+                wireEvents();
+                updateFullscreenUI();
+                updateClockCheck();
+                resetAutoHideTimer();
+                rafId = requestAnimationFrame(animateLoop);
+            } catch (err) {
+                const dateEl = document.getElementById('dateDisplay');
+                if (dateEl) dateEl.textContent = 'Startfehler: ' + (err && err.message ? err.message : 'Unbekannt');
+            }
+        }
+
+        if (document.readyState === 'complete' || document.readyState === 'interactive') {
+            initApp();
+        } else {
+            window.addEventListener('DOMContentLoaded', initApp);
+            window.addEventListener('load', initApp);
+        }
+    </script>
+</body>
+</html>
